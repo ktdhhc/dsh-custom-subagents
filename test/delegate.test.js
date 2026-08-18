@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply as applyDelegate } from '../lib/delegate.js'
 
-const FULL_VISIBLE = ['read', 'glob', 'grep', 'write', 'edit', 'bash', 'web_search', 'subagent', 'subagent_fork']
+const FULL_VISIBLE = [
+  'read', 'glob', 'grep', 'write', 'edit', 'bash', 'web_search',
+  'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
+]
 
 function makeAgent(id, visible = FULL_VISIBLE, depth = 0) {
   const scoped = { registered: [], disposed: [] }
@@ -163,6 +166,47 @@ test('unusable definitions are omitted from the directory but direct calls fail 
       prompt: 'do it',
     }, { agent, signal: new AbortController().signal }),
     /requires tool "write"/)
+})
+
+test('inherit-parent specialists pass an agent-control deny filter to native spawn', async () => {
+  const inherited = def({
+    inheritTools: true,
+    capabilities: [],
+  })
+  const catalog = { list: () => [inherited], get: () => inherited, watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root', FULL_VISIBLE)
+  events.get('agent/created')({ agent })
+  const tool = scoped.registered[0]
+
+  await tool.execute({
+    definition_id: 'def-1',
+    description: 'inherit smoke',
+    prompt: 'go',
+  }, { agent, signal: new AbortController().signal })
+
+  assert.equal(subagents.starts[0].name, 'spawn')
+  assert.deepEqual([...subagents.starts[0].request.toolFilter.deny].sort(), [
+    'delegate_agent', 'list_agents', 'send_message', 'interrupt_agent', 'subagent', 'subagent_fork',
+  ].sort())
+})
+
+test('restricted specialists gain native agent tools only with Create subagents', async () => {
+  const recursive = def({
+    capabilities: ['read_files', 'create_subagents'],
+  })
+  const catalog = { list: () => [recursive], get: () => recursive, watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root', FULL_VISIBLE)
+  events.get('agent/created')({ agent })
+  await scoped.registered[0].execute({
+    definition_id: 'def-1', description: 'delegate', prompt: 'go',
+  }, { agent, signal: new AbortController().signal })
+  assert.deepEqual([...subagents.starts[0].request.toolFilter.allow].sort(), [
+    'interrupt_agent', 'list_agents', 'read', 'send_message', 'subagent', 'subagent_fork',
+  ].sort())
 })
 
 test('fresh context uses spawn, inherit uses fork, and parent model sends no override', async () => {

@@ -12,8 +12,13 @@ import {
   duplicateDefinition,
   normalizeDefinitionInput,
   assertUniqueDefinitionNames,
+  AGENT_CONTROL_TOOLS,
+  resolveInheritedParentToolFilter,
   resolveDelegation,
   resolveToolFilter,
+  loadDefinitionCatalog,
+  decodePersistedDefinition,
+  PERSISTED_SETTINGS_SCHEMA,
   renderCatalogDirectory,
 } from '../lib/domain.js'
 
@@ -90,12 +95,25 @@ test('unknown capabilities and unknown internal tools fail loudly', () => {
   assert.throws(() => resolveToolFilter(['not_a_capability'], ['x']), CapabilityResolutionError)
 })
 
-test('Create subagents is retired and Skills maps to the skill loader', () => {
-  assert.equal(CAPABILITY_IDS.includes('create_subagents'), false)
+test('Create subagents maps to native agent control tools when they are visible', () => {
+  assert.equal(CAPABILITY_IDS.includes('create_subagents'), true)
+  const visible = [
+    'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
+  ]
+  const filter = resolveToolFilter(['create_subagents'], visible)
+  assert.deepEqual(filter.allow, visible)
+})
+
+test('Create subagents fails all-or-nothing when any agent control tool is missing', () => {
+  assert.throws(
+    () => resolveToolFilter(['create_subagents'], ['subagent', 'subagent_fork']),
+    CapabilityResolutionError)
+})
+
+test('Skills maps to the skill loader', () => {
   assert.equal(CAPABILITY_IDS.includes('load_skills'), true)
   const filter = resolveToolFilter(['load_skills'], ['skill'], { delegateToolName: 'delegate_agent' })
   assert.deepEqual(filter.allow, ['skill'])
-  assert.throws(() => resolveToolFilter(['create_subagents'], ['subagent']), CapabilityResolutionError)
   assert.throws(() => resolveToolFilter(['load_skills'], ['read']), CapabilityResolutionError)
 })
 
@@ -104,16 +122,34 @@ test('run commands maps deterministically by platform', () => {
   assert.deepEqual(resolveToolFilter(['run_commands'], ['pwsh'], { platform: 'win32' }).allow, ['pwsh'])
 })
 
+test('inherit-parent tool access denies agent control tools present on the parent', () => {
+  const parentVisible = [
+    'read', 'glob', 'grep', 'bash', 'subagent', 'subagent_fork', 'delegate_agent', 'list_agents',
+  ]
+  const filter = resolveInheritedParentToolFilter(parentVisible)
+  assert.deepEqual([...filter.deny].sort(), [
+    'delegate_agent', 'list_agents', 'subagent', 'subagent_fork',
+  ].sort())
+})
+
+test('inherit-parent tool access omits a filter when no agent control tools are visible', () => {
+  assert.equal(resolveInheritedParentToolFilter(['read', 'glob']), undefined)
+})
+
 test('resolveDelegation snapshots persona, provider, tool filter, mode, and hard depth', () => {
   const inherited = createDefinition(baseInput())
+  const parentVisible = ['read', 'glob', 'grep', 'subagent', 'subagent_fork', 'delegate_agent']
   const resolved = resolveDelegation(inherited, {
-    visibleToolNames: ['read', 'glob', 'grep'],
+    visibleToolNames: parentVisible,
   })
   assert.equal(resolved.provider, 'spawn')
   assert.equal(resolved.maxDepth, HARD_MAX_DEPTH)
   assert.equal(resolved.persona, inherited.systemPrompt)
   assert.equal(resolved.agentOptions, undefined)
-  assert.equal(resolved.toolFilter, undefined)
+  assert.ok(resolved.toolFilter)
+  assert.deepEqual([...resolved.toolFilter.deny].sort(), [
+    'delegate_agent', 'subagent', 'subagent_fork',
+  ].sort())
   assert.equal(resolved.mode, 'standard')
   assert.equal(resolved.inheritTools, true)
 
@@ -136,9 +172,15 @@ test('resolveDelegation snapshots persona, provider, tool filter, mode, and hard
     CatalogValidationError)
 
   const inheritedPtc = createDefinition({ ...baseInput(), inheritTools: true, modes: ['standard', 'code'] })
-  const inheritedCode = resolveDelegation(inheritedPtc, { visibleToolNames: ['read', 'glob', 'grep'], mode: 'code' })
+  const inheritedCode = resolveDelegation(inheritedPtc, {
+    visibleToolNames: [...parentVisible, 'run_code'],
+    mode: 'code',
+  })
   assert.equal(inheritedCode.provider, 'custom-spawn-code')
-  assert.equal(inheritedCode.toolFilter, undefined)
+  assert.ok(inheritedCode.toolFilter)
+  assert.deepEqual([...inheritedCode.toolFilter.deny].sort(), [
+    'delegate_agent', 'subagent', 'subagent_fork',
+  ].sort())
   assert.equal(inheritedCode.mode, 'code')
 
   const concrete = resolveDelegation({
@@ -163,14 +205,54 @@ test('settings schema migrates legacy create_subagents and locks standard mode',
     capabilities: ['read_files', 'create_subagents'],
     modes: ['minimal', 'code'],
   }] })
-  assert.deepEqual(value.definitions[0].capabilities, ['read_files'])
+  assert.deepEqual(value.definitions[0].capabilities, ['read_files', 'create_subagents'])
   assert.deepEqual(value.definitions[0].modes, ['standard', 'code'])
   assert.equal(value.definitions[0].inheritTools, true)
 })
 
+test('restricted capabilities mode grants agent control tools only with Create subagents', () => {
+  const parentVisible = [
+    'read', 'glob', 'grep', 'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
+  ]
+  const without = resolveDelegation(
+    createDefinition({ ...baseInput(), inheritTools: false, capabilities: ['read_files'] }),
+    { visibleToolNames: parentVisible },
+  )
+  assert.deepEqual(without.toolFilter.allow, ['read'])
+
+  const withCreate = resolveDelegation(
+    createDefinition({ ...baseInput(), inheritTools: false, capabilities: ['read_files', 'create_subagents'] }),
+    { visibleToolNames: parentVisible },
+  )
+  assert.deepEqual(withCreate.toolFilter.allow, [
+    'read', 'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
+  ])
+})
+
 test('capability and context vocabularies stay deliberately small', () => {
-  assert.equal(CAPABILITY_IDS.length, 6)
+  assert.equal(CAPABILITY_IDS.length, 7)
   assert.deepEqual(CONTEXT_SOURCES, ['fresh', 'inherit'])
+})
+
+test('loadDefinitionCatalog keeps valid definitions and drops malformed neighbors', () => {
+  const valid = createDefinition({ name: 'Reviewer', description: 'a', systemPrompt: 'a' })
+  const loaded = loadDefinitionCatalog([valid, { id: 'bad', name: 'Broken' }])
+  assert.equal(loaded.definitions.length, 1)
+  assert.equal(loaded.definitions[0].id, valid.id)
+  assert.equal(loaded.invalid.length, 1)
+})
+
+test('loadDefinitionCatalog excludes every definition involved in a name collision', () => {
+  const first = createDefinition({ name: 'Reviewer', description: 'a', systemPrompt: 'a' })
+  const second = createDefinition({ name: 'reviewer', description: 'b', systemPrompt: 'b' })
+  const loaded = loadDefinitionCatalog([first, second])
+  assert.equal(loaded.definitions.length, 0)
+  assert.equal(loaded.collidingIds.length, 2)
+})
+
+test('persisted settings schema accepts unknown definition shapes', () => {
+  const value = PERSISTED_SETTINGS_SCHEMA({ definitions: [{ id: 'x', name: 'Broken' }] })
+  assert.equal(value.definitions.length, 1)
 })
 
 test('renderCatalogDirectory is deterministic, bounded, and reports truncation', () => {

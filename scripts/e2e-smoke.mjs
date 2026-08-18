@@ -200,8 +200,8 @@ async function main() {
       throw new Error('child received tools outside its selected capabilities')
     }
 
-    // Second scenario: Skills capability maps to the native `skill` loader and
-    // no recursive delegation capability remains in the product vocabulary.
+    // Second scenario: Skills capability maps to the native `skill` loader, and
+    // delegation tools stay unavailable unless Create subagents is selected.
     const settingsView = await apiCall(base, 'settings.describe', {})
     const customNs = settingsView.namespaces.find((entry) => entry.ns === 'custom-subagents')
     const skillsDefinition = {
@@ -353,6 +353,55 @@ async function main() {
     if (inheritedModeChild.toolNames.includes('delegate_agent')) {
       throw new Error(`inherited-mode child received delegate_agent: ${JSON.stringify(inheritedModeChild.toolNames)}`)
     }
+    for (const forbidden of ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent']) {
+      if (inheritedModeChild.toolNames.includes(forbidden)) {
+        throw new Error(`inherited-mode child received agent control tool ${forbidden}: ${JSON.stringify(inheritedModeChild.toolNames)}`)
+      }
+    }
+
+    // Fifth scenario: explicit Create subagents capability grants native recursive tools.
+    const settingsView5 = await apiCall(base, 'settings.describe', {})
+    const customNs5 = settingsView5.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    const recursiveDefinition = {
+      id: '55555555-5555-4555-8555-555555555555',
+      name: 'Recursive Specialist',
+      description: 'May create native subagents when explicitly granted.',
+      systemPrompt: 'You are a recursive specialist.',
+      model: { kind: 'parent' },
+      context: 'fresh',
+      capabilities: ['read_files', 'create_subagents'],
+      modes: ['standard'],
+      inheritTools: false,
+    }
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['definitions'], value: [recursiveDefinition] }],
+      expectedRevision: customNs5.revision,
+    })
+
+    const created5 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created5.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a recursive smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created5.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const state5 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const recursiveChild = state5.requests.find((request) => request.childKind === 'recursive-specialist')
+    if (!recursiveChild) throw new Error('recursive specialist child never ran')
+    for (const required of ['read', 'subagent', 'subagent_fork']) {
+      if (!recursiveChild.toolNames.includes(required)) {
+        throw new Error(`recursive child missing ${required}: ${JSON.stringify(recursiveChild.toolNames)}`)
+      }
+    }
+    if (recursiveChild.toolNames.includes('delegate_agent')) {
+      throw new Error(`recursive child received delegate_agent: ${JSON.stringify(recursiveChild.toolNames)}`)
+    }
 
     console.log('E2E OK')
     console.log(JSON.stringify({
@@ -371,6 +420,8 @@ async function main() {
       inheritedModeSessionId: created4.sessionId,
       inheritedModeChildLabel: child4.label,
       inheritedModeChildTools: inheritedModeChild.toolNames,
+      recursiveSessionId: created5.sessionId,
+      recursiveChildTools: recursiveChild.toolNames,
     }, null, 2))
   } finally {
     web.kill('SIGTERM')

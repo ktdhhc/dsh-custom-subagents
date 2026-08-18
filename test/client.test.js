@@ -46,6 +46,7 @@ test('client apply binds its settings scope and contributes one settings section
   const ctx = {
     get(name) {
       if (name === 'connection') return { api: { llm: { models: async () => ({ result: { ok: true, value: { groups: [], failures: [] } } }) } } }
+      if (name === 'remote') return undefined
       return undefined
     },
     settingsScope: {
@@ -78,4 +79,8 @@ test('client apply binds its settings scope and contributes one settings section
   assert.equal(ctx.slots.registered[0].options.id, 'subagents')
   assert.equal(ctx.slots.registered[0].options.label(), '子 Agent')
   assert.equal(typeof ctx.slots.registered[0].component, 'function')
+  const injected = ctx.slots.registered[0].options.inject()
+  assert.equal(typeof injected.controller, 'object')
+  assert.equal(typeof injected.scope, 'object')
+  assert.equal(injected.catalog, null)
 })

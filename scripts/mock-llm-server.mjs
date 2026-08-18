@@ -7,6 +7,7 @@ const DEFINITION_ID = process.env.MOCK_DEFINITION_ID ?? '11111111-1111-4111-8111
 const DEFINITION_2_ID = process.env.MOCK_DEFINITION_2_ID ?? '22222222-2222-4222-8222-222222222222'
 const DEFINITION_3_ID = process.env.MOCK_DEFINITION_3_ID ?? '33333333-3333-4333-8333-333333333333'
 const DEFINITION_4_ID = process.env.MOCK_DEFINITION_4_ID ?? '44444444-4444-4444-8444-444444444444'
+const DEFINITION_5_ID = process.env.MOCK_DEFINITION_5_ID ?? '55555555-5555-4555-8555-555555555555'
 writeFileSync(LOG, '')
 const requests = []
 const triggered = new Set()
@@ -72,10 +73,12 @@ const server = http.createServer((req, res) => {
           ? 'mode-tester'
           : systemText.includes('You are an inherited mode tester.')
             ? 'inherited-mode-tester'
-            : null
+            : systemText.includes('You are a recursive specialist.')
+              ? 'recursive-specialist'
+              : null
     const isChild = childKind !== null
     const trigger = !isChild && !toolResult && toolNames.includes('delegate_agent')
-      ? userText.includes('skills smoke') ? 'second' : userText.includes('inherited PTC smoke') ? 'fourth' : userText.includes('mode smoke') ? 'third' : userText.includes('delegate_agent') && userText.includes('smoke test') ? 'first' : null
+      ? userText.includes('skills smoke') ? 'second' : userText.includes('inherited PTC smoke') ? 'fourth' : userText.includes('recursive smoke') ? 'fifth' : userText.includes('mode smoke') ? 'third' : userText.includes('delegate_agent') && userText.includes('smoke test') ? 'first' : null
       : null
     const callDefinition = trigger === 'first' && !triggered.has('first')
       ? DEFINITION_ID
@@ -85,7 +88,9 @@ const server = http.createServer((req, res) => {
           ? DEFINITION_3_ID
           : trigger === 'fourth' && !triggered.has('fourth')
             ? DEFINITION_4_ID
-            : null
+            : trigger === 'fifth' && !triggered.has('fifth')
+              ? DEFINITION_5_ID
+              : null
     if (callDefinition !== null) triggered.add(trigger)
     requests.push({ id, toolNames, isChild, childKind, toolResult, trigger, callDefinition })
     appendFileSync(LOG, `${id} tools=${JSON.stringify(toolNames)} child=${childKind ?? 'root'} toolResult=${toolResult} trigger=${trigger ?? '-'} call=${callDefinition ?? '-'}\n`)

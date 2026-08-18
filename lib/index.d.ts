@@ -17,11 +17,12 @@ export interface DefinitionCatalog {
   readonly definitions: readonly SubagentDefinition[]
   list(): readonly SubagentDefinition[]
   get(id: string): SubagentDefinition | undefined
+  replace(definitions: readonly SubagentDefinition[], options?: { expectedRevision?: number }): Promise<{ definitions: readonly SubagentDefinition[]; revision: number }>
   watch(listener: (definitions: readonly SubagentDefinition[]) => void): () => void
   close(): void
 }
 
 export declare const name: string
 export declare const inject: string[]
-export declare function createDefinitionCatalog(ctx: Context, scope: SettingsScope<{ definitions: SubagentDefinition[] }>): DefinitionCatalog
-export declare function apply(ctx: Context): void
+export declare function createDefinitionCatalog(ctx: Context, scope: SettingsScope<{ definitions: SubagentDefinition[] }>, settingsProvider: Context['settings']): DefinitionCatalog
+export declare function apply(ctx: Context): Promise<void>

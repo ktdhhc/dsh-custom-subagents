@@ -13,6 +13,9 @@ export declare const PARENT_MODEL: string
 export declare const SETTINGS_NAMESPACE: string
 export declare const DEFINITIONS_FIELD: string
 export declare const SETTINGS_SCHEMA: z<{ definitions: import('./index.js').SubagentDefinition[] }>
+export declare const PERSISTED_SETTINGS_SCHEMA: z<{ definitions: unknown[] }>
+export declare function loadDefinitionCatalog(rawDefinitions: unknown, options?: { logger?: { warn?: (message: string) => void } }): { definitions: any[]; invalid: any[]; collidingIds: string[] }
+export declare function decodePersistedDefinition(raw: unknown): any
 export declare class CatalogValidationError extends Error {}
 export declare class CapabilityResolutionError extends Error {}
 export declare class ModelValidationError extends Error {}

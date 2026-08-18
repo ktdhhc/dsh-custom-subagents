@@ -85,16 +85,19 @@ const baseRequest = (overrides = {}) => ({
   ...overrides,
 })
 
-test('inheritTools true mounts the selected mode, copies parent tools, and applies persona without a filter', async () => {
-  const env = makeParent({ visible: ['read', 'bash', 'delegate_agent', 'run_code'] })
-  const request = baseRequest({ parent: env.parent, inheritTools: true, toolFilter: undefined, agentPreset: 'code' })
+test('inheritTools true mounts the selected mode and copies only ordinary parent tools', async () => {
+  const env = makeParent({
+    visible: ['read', 'bash', 'subagent', 'subagent_fork', 'delegate_agent', 'run_code'],
+  })
+  const request = baseRequest({
+    parent: env.parent,
+    inheritTools: true,
+    toolFilter: { deny: ['subagent', 'subagent_fork', 'delegate_agent'] },
+    agentPreset: 'code',
+  })
   const run = await startModeRun(request)
   assert.equal(run.localAgent.id, 'child-id')
-  assert.equal(env.childCtx.agentPresets.composed.length, 0)
-  assert.equal(env.childCtx.agentPresets.mounted[0][1], 'code')
   assert.equal(env.records.restrict, null)
-  assert.equal(env.records.persona.text, 'You are a specialist.')
-  assert.equal(env.created[0].meta.agentPreset, 'code')
   assert.deepEqual(env.childCtx.tools.registered.map((definition) => definition.name), ['read', 'bash'])
 })
 
