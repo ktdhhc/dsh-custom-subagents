@@ -1,0 +1,9 @@
+# Mounting layer for dsh-custom-subagents.
+- insert:
+    - id: custom-subagents
+      name: 'dsh-custom-subagents'
+
+# Use the locally authored preset that carries the Agent-plane delegate_agent row.
+- id: agent-presets
+  config:
+    default: custom-subagents

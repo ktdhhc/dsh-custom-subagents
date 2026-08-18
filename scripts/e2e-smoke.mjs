@@ -1,0 +1,390 @@
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const DEFINITION_ID = '11111111-1111-4111-8111-111111111111'
+const DEFINITION_2_ID = '22222222-2222-4222-8222-222222222222'
+
+function dshBin() {
+  const tryRequire = (path) => {
+    try { return readFileSync(resolve(path), 'utf8') } catch { return null }
+  }
+  const npxRoot = resolve('/home/kaho/.npm/_npx')
+  if (existsSync(npxRoot)) {
+    for (const entry of readdirSync(npxRoot)) {
+      const candidate = join(npxRoot, entry, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  throw new Error('cannot locate @deepseek-ai/dsh/lib/bin.js')
+}
+
+async function waitFor(fn, timeoutMs = 20000, intervalMs = 150) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn()
+      if (value) return value
+    } catch (error) { last = error }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, intervalMs))
+  }
+  throw new Error(`waitFor timed out${last ? `: ${last}` : ''}`)
+}
+
+function freePort() {
+  return new Promise((resolvePromise, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close((error) => error ? reject(error) : resolvePromise(port))
+    })
+  })
+}
+
+async function apiCall(base, method, payload) {
+  const response = await fetch(`${base}/api/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'e2e', method, payload }),
+  })
+  const body = await response.json()
+  if (!body.result?.ok) throw new Error(`${method} failed: ${JSON.stringify(body.result?.error ?? body)}`)
+  return body.result.value
+}
+
+async function readJson(url) {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`GET ${url} failed: ${response.status}`)
+  return response.json()
+}
+
+async function main() {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-subagents-e2e-'))
+  const profileDir = join(home, 'profiles/web')
+  const presetDir = join(home, '.agent-presets/custom-subagents')
+  const logs = join(home, 'logs')
+  mkdirSync(profileDir, { recursive: true })
+  mkdirSync(presetDir, { recursive: true })
+  mkdirSync(logs, { recursive: true })
+  const mockPort = await freePort()
+  const webPort = await freePort()
+
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: { 'dsh-custom-subagents': `file:${ROOT}` },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+  }, null, 2))
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n- id: agent-presets\n  config:\n    default: custom-subagents\n`)
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), 'dir')
+
+  cpSync(join(ROOT, 'config/agent-presets/custom-subagents'), presetDir, { recursive: true })
+  writeFileSync(join(home, 'settings.yaml'), JSON.stringify({
+    'custom-subagents': {
+      definitions: [{
+        id: DEFINITION_ID,
+        name: 'Code Reviewer',
+        description: 'Review code for correctness and security.',
+        systemPrompt: 'You are a careful code reviewer.',
+        model: { kind: 'parent' },
+        context: 'fresh',
+        capabilities: ['read_files', 'search_files'],
+        modes: ['standard'],
+        inheritTools: false,
+      }],
+    },
+    'llm-pi-ai': {
+      providers: {
+        mock: {
+          displayName: 'Mock',
+          apiKeyEnv: 'MOCK_API_KEY',
+          api: 'openai-completions',
+          baseURL: `http://127.0.0.1:${mockPort}/v1`,
+          models: [{ id: 'mock-model', name: 'Mock Model', contextWindow: 32000, maxTokens: 4096 }],
+        },
+      },
+    },
+    'agent-default-model': { provider: 'mock', model: 'mock-model' },
+  }, null, 2))
+
+  const mock = spawn(process.execPath, [join(ROOT, 'scripts/mock-llm-server.mjs')], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      MOCK_PORT: String(mockPort),
+      MOCK_LOG: process.env.E2E_MOCK_LOG ?? join(logs, 'mock.log'),
+      MOCK_DEFINITION_ID: DEFINITION_ID,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  mock.stdout.pipe(process.stdout)
+  mock.stderr.pipe(process.stderr)
+  await waitFor(async () => {
+    const state = await readJson(`http://127.0.0.1:${mockPort}/state`).catch(() => null)
+    return state !== null
+  })
+
+  const web = spawn(process.execPath, [dshBin(), 'web', '--port', String(webPort)], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      MOCK_API_KEY: 'test-key',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  web.stdout.pipe(process.stdout)
+  web.stderr.pipe(process.stderr)
+  const base = `http://127.0.0.1:${webPort}`
+  await waitFor(async () => {
+    try {
+      const value = await apiCall(base, 'settings.describe', {})
+      return value.namespaces !== undefined
+    } catch {
+      return false
+    }
+  }, 30000, 250)
+
+  try {
+    const created = await apiCall(base, 'session.create', { cwd: ROOT })
+    if (created.agentPreset !== 'custom-subagents') throw new Error(`unexpected preset ${created.agentPreset}`)
+    await apiCall(base, 'session.prompt', {
+      sessionId: created.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a smoke test.' }],
+    })
+
+    const history = await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const assistantText = history.events
+      .filter(({ event }) => event.type === 'assistant/message')
+      .flatMap(({ event }) => event.data.message.content)
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n')
+    if (!assistantText.includes('SPECIALIST_OK')) {
+      throw new Error(`root model did not receive child output: ${JSON.stringify(assistantText)}`)
+    }
+
+    const subs = await apiCall(base, 'subagent.list', { parentSessionId: created.sessionId })
+    const child = subs.entries.find((entry) => entry.kind === 'child')
+    if (!child || !child.label.startsWith('Code Reviewer:')) {
+      throw new Error(`unexpected child entry: ${JSON.stringify(subs.entries)}`)
+    }
+
+    const state = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const rootRequest = state.requests.find((request) => request.trigger === 'first' && !request.isChild)
+    const childRequest = state.requests.find((request) => request.childKind === 'reviewer')
+    if (!rootRequest) throw new Error('root request never saw delegate_agent')
+    if (!childRequest) throw new Error('child specialist never ran')
+    const childTools = [...childRequest.toolNames].sort()
+    const expected = ['glob', 'grep', 'read'].sort()
+    if (JSON.stringify(childTools) !== JSON.stringify(expected)) {
+      throw new Error(`restrictive child tools mismatch: ${JSON.stringify(childRequest.toolNames)}`)
+    }
+    if (childRequest.toolNames.some((name) => ['write', 'edit', 'bash', 'web_search', 'subagent'].includes(name))) {
+      throw new Error('child received tools outside its selected capabilities')
+    }
+
+    // Second scenario: Skills capability maps to the native `skill` loader and
+    // no recursive delegation capability remains in the product vocabulary.
+    const settingsView = await apiCall(base, 'settings.describe', {})
+    const customNs = settingsView.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    const skillsDefinition = {
+      id: DEFINITION_2_ID,
+      name: 'Skill Specialist',
+      description: 'Loads an existing skill when useful.',
+      systemPrompt: 'You are a skill specialist.',
+      model: { kind: 'parent' },
+      context: 'fresh',
+      capabilities: ['load_skills'],
+      modes: ['standard'],
+      inheritTools: false,
+    }
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['definitions'], value: [skillsDefinition] }],
+      expectedRevision: customNs.revision,
+    })
+
+    const created2 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created2.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a skills smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created2.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const subs2 = await apiCall(base, 'subagent.list', { parentSessionId: created2.sessionId })
+    const child2 = subs2.entries.find((entry) => entry.kind === 'child')
+    if (!child2 || !child2.label.startsWith('Skill Specialist:')) {
+      throw new Error(`unexpected skill child entry: ${JSON.stringify(subs2.entries)}`)
+    }
+
+    const state2 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const skillsRoot = state2.requests.find((request) => request.trigger === 'second' && !request.isChild)
+    const skillsChild = state2.requests.find((request) => request.childKind === 'skill-specialist')
+    if (!skillsRoot) throw new Error('second root request did not call delegate_agent')
+    if (!skillsChild) throw new Error('skill specialist child never ran')
+    if (JSON.stringify([...skillsChild.toolNames].sort()) !== JSON.stringify(['skill'])) {
+      throw new Error(`skill child tools mismatch: ${JSON.stringify(skillsChild.toolNames)}`)
+    }
+    if (skillsChild.toolNames.includes('delegate_agent') || skillsChild.toolNames.includes('subagent')) {
+      throw new Error(`skill child received delegation tools: ${JSON.stringify(skillsChild.toolNames)}`)
+    }
+
+    // Third scenario: a foreground delegation can run in an explicitly enabled
+    // non-standard mode. Code mode should present the run_code transport to
+    // the child and never expose raw read tools.
+    const settingsView3 = await apiCall(base, 'settings.describe', {})
+    const customNs3 = settingsView3.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    const modeDefinition = {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'Mode Tester',
+      description: 'Runs in an enabled non-standard mode.',
+      systemPrompt: 'You are a mode tester.',
+      model: { kind: 'parent' },
+      context: 'fresh',
+      capabilities: ['read_files'],
+      modes: ['standard', 'code'],
+      inheritTools: false,
+    }
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['definitions'], value: [modeDefinition] }],
+      expectedRevision: customNs3.revision,
+    })
+
+    const created3 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created3.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a mode smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created3.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const subs3 = await apiCall(base, 'subagent.list', { parentSessionId: created3.sessionId })
+    const child3 = subs3.entries.find((entry) => entry.kind === 'child')
+    if (!child3 || !child3.label.startsWith('Mode Tester:')) {
+      throw new Error(`unexpected mode child entry: ${JSON.stringify(subs3.entries)}`)
+    }
+    const state3 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const modeRoot = state3.requests.find((request) => request.trigger === 'third' && !request.isChild)
+    const modeChild = state3.requests.find((request) => request.childKind === 'mode-tester')
+    if (!modeRoot) throw new Error('third root request did not call delegate_agent with mode')
+    if (!modeChild) throw new Error('mode specialist child never ran')
+    if (!modeChild.toolNames.includes('run_code')) {
+      throw new Error(`code-mode child did not receive run_code: ${JSON.stringify(modeChild.toolNames)}`)
+    }
+    if (modeChild.toolNames.includes('read')) {
+      throw new Error(`code-mode child leaked a raw read tool: ${JSON.stringify(modeChild.toolNames)}`)
+    }
+
+    // Fourth scenario: mode selection is independent from tool inheritance.
+    // A definition with inheritTools: true and an enabled PTC mode should still
+    // run in code mode (via the custom provider) instead of being forced to
+    // follow the parent mode.
+    const settingsView4 = await apiCall(base, 'settings.describe', {})
+    const customNs4 = settingsView4.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    const inheritedModeDefinition = {
+      id: '44444444-4444-4444-8444-444444444444',
+      name: 'Inherited Mode Tester',
+      description: 'Runs in PTC mode while inheriting parent tools.',
+      systemPrompt: 'You are an inherited mode tester.',
+      model: { kind: 'parent' },
+      context: 'fresh',
+      capabilities: [],
+      modes: ['standard', 'code'],
+      inheritTools: true,
+    }
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['definitions'], value: [inheritedModeDefinition] }],
+      expectedRevision: customNs4.revision,
+    })
+
+    const created4 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created4.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for an inherited PTC smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created4.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const subs4 = await apiCall(base, 'subagent.list', { parentSessionId: created4.sessionId })
+    const child4 = subs4.entries.find((entry) => entry.kind === 'child')
+    if (!child4 || !child4.label.startsWith('Inherited Mode Tester:')) {
+      throw new Error(`unexpected inherited-mode child entry: ${JSON.stringify(subs4.entries)}`)
+    }
+    const state4 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const inheritedModeRoot = state4.requests.find((request) => request.trigger === 'fourth' && !request.isChild)
+    const inheritedModeChild = state4.requests.find((request) => request.childKind === 'inherited-mode-tester')
+    if (!inheritedModeRoot) throw new Error('fourth root request did not call delegate_agent with mode')
+    if (!inheritedModeChild) throw new Error('inherited-mode specialist child never ran')
+    if (!inheritedModeChild.toolNames.includes('run_code')) {
+      throw new Error(`inherited code-mode child did not receive run_code: ${JSON.stringify(inheritedModeChild.toolNames)}`)
+    }
+    if (inheritedModeChild.toolNames.includes('delegate_agent')) {
+      throw new Error(`inherited-mode child received delegate_agent: ${JSON.stringify(inheritedModeChild.toolNames)}`)
+    }
+
+    console.log('E2E OK')
+    console.log(JSON.stringify({
+      sessionId: created.sessionId,
+      childId: child.id,
+      childLabel: child.label,
+      rootToolsContainDelegate: rootRequest.toolNames.includes('delegate_agent'),
+      childTools: childRequest.toolNames,
+      assistantText,
+      skillsSessionId: created2.sessionId,
+      skillsChildLabel: child2.label,
+      skillsChildTools: skillsChild.toolNames,
+      modeSessionId: created3.sessionId,
+      modeChildLabel: child3.label,
+      modeChildTools: modeChild.toolNames,
+      inheritedModeSessionId: created4.sessionId,
+      inheritedModeChildLabel: child4.label,
+      inheritedModeChildTools: inheritedModeChild.toolNames,
+    }, null, 2))
+  } finally {
+    web.kill('SIGTERM')
+    mock.kill('SIGTERM')
+    await Promise.race([
+      Promise.all([once(web, 'exit').catch(() => {}), once(mock, 'exit').catch(() => {})]),
+      new Promise((resolvePromise) => setTimeout(resolvePromise, 2000)),
+    ])
+    if (process.env.E2E_KEEP_HOME) console.log('E2E_HOME_KEPT', home)
+    else rmSync(home, { recursive: true, force: true })
+  }
+}
+
+main().catch((error) => {
+  console.error(error?.stack ?? error)
+  process.exitCode = 1
+})

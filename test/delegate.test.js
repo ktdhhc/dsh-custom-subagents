@@ -1,0 +1,353 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { apply as applyDelegate } from '../lib/delegate.js'
+
+const FULL_VISIBLE = ['read', 'glob', 'grep', 'write', 'edit', 'bash', 'web_search', 'subagent', 'subagent_fork']
+
+function makeAgent(id, visible = FULL_VISIBLE, depth = 0) {
+  const scoped = { registered: [], disposed: [] }
+  const agent = {
+    id,
+    options: { provider: 'deepseek-official', model: 'deepseek-v4-pro', subagentDepth: depth },
+    session: { header: { id, delegationDepth: depth } },
+    ctx: {
+      tools: {
+        register(definition) {
+          scoped.registered.push(definition)
+          let done = false
+          return () => {
+            if (!done) scoped.disposed.push(definition.name)
+            done = true
+          }
+        },
+      },
+    },
+    visible,
+  }
+  return { agent, scoped }
+}
+
+function makeCtx(options = {}) {
+  const definitions = options.definitions ?? []
+  const providers = new Map(options.providers ?? [
+    ['spawn', { name: 'spawn', inheritsParentContext: false, capabilities: { depthLimit: true, toolFilter: true, persona: true }, prepareContinuable() { return Promise.resolve({}) } }],
+    ['fork', { name: 'fork', inheritsParentContext: true, capabilities: { depthLimit: true, toolFilter: true, persona: true }, prepareContinuable() { return Promise.resolve({}) } }],
+  ])
+
+  const subagents = {
+    providers,
+    registeredProviders: [],
+    starts: [],
+    continuableStarts: [],
+    registerProvider(provider) {
+      this.registeredProviders.push(provider)
+      providers.set(provider.name, provider)
+      return () => providers.delete(provider.name)
+    },
+    getProvider(name) { return providers.get(name) },
+    async start(name, request) {
+      this.starts.push({ name, request })
+      let disposed = false
+      return {
+        id: 'run-1',
+        result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }),
+        async dispose() { disposed = true },
+      }
+    },
+    async startContinuable(spec) {
+      this.continuableStarts.push(spec)
+      return { childId: 'child-1', messageId: 'message-1' }
+    },
+  }
+
+  const llm = {
+    invalid: options.invalidModels ?? new Map(),
+    resolved: [],
+    async resolveModelInfo(provider, model) {
+      this.resolved.push([provider, model])
+      if (this.invalid.has(`${provider}/${model}`)) throw new Error(`no model ${model}`)
+      return { provider, model }
+    },
+  }
+
+  const events = new Map()
+  const ctx = {
+    tools: {
+      schemas(scope) {
+        return (scope?.visible ?? []).map((name) => ({ name, description: name, parameters: {} }))
+      },
+    },
+    subagents,
+    llm,
+    get(name) {
+      if (name === 'subagentDefinitions') return options.catalog
+      return undefined
+    },
+    root: null,
+    logger: { warn() {} },
+    effect(fn) {
+      const dispose = fn()
+      ctx.teardown = dispose
+      return dispose
+    },
+    on(name, handler) {
+      events.set(name, handler)
+      return () => events.delete(name)
+    },
+  }
+  ctx.root = ctx
+  return { ctx, subagents, llm, events, emit(name, payload) { events.get(name)?.(payload) } }
+}
+
+const def = (overrides = {}) => ({
+  id: 'def-1',
+  name: 'Researcher',
+  description: 'Finds and summarizes facts.',
+  systemPrompt: 'You are a researcher.',
+  model: { kind: 'parent' },
+  context: 'fresh',
+  capabilities: ['read_files', 'web_search'],
+  modes: ['standard'],
+  inheritTools: false,
+  ...overrides,
+})
+
+test('registers one mode provider per context and supported preset mode', () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const names = subagents.registeredProviders.map((provider) => provider.name).sort()
+  assert.deepEqual(names, [
+    'custom-fork-code',
+    'custom-fork-cordis',
+    'custom-fork-standard',
+    'custom-spawn-code',
+    'custom-spawn-cordis',
+    'custom-spawn-standard',
+  ])
+})
+
+test('registers one per-agent delegate_agent tool with a deterministic directory', () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+
+  assert.equal(scoped.registered.length, 1)
+  const tool = scoped.registered[0]
+  assert.equal(tool.name, 'delegate_agent')
+  assert.match(tool.description, /Researcher/)
+  assert.match(tool.description, /def-1/)
+  assert.deepEqual(tool.parameters.properties.definition_id.enum, ['def-1'])
+})
+
+test('unusable definitions are omitted from the directory but direct calls fail explicitly', async () => {
+  const definition = def({ capabilities: ['edit_files', 'run_commands'] })
+  const catalog = { list: () => [definition], get: () => definition, watch(fn) { fn(); return () => {} } }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const { agent, scoped } = makeAgent('root', ['read', 'web_search'])
+  events.get('agent/created')({ agent })
+  assert.equal(scoped.registered.length, 1)
+  assert.doesNotMatch(scoped.registered[0].description, /Researcher/)
+  assert.equal(scoped.registered[0].parameters.properties.definition_id.enum, undefined)
+
+  const tool = scoped.registered[0]
+  await assert.rejects(
+    () => tool.execute({
+      definition_id: 'def-1',
+      description: 'check it',
+      prompt: 'do it',
+    }, { agent, signal: new AbortController().signal }),
+    /requires tool "write"/)
+})
+
+test('fresh context uses spawn, inherit uses fork, and parent model sends no override', async () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  const tool = scoped.registered[0]
+
+  await tool.execute({
+    definition_id: 'def-1',
+    description: 'research',
+    prompt: 'summarize X',
+  }, { agent, signal: new AbortController().signal })
+  assert.equal(subagents.starts[0].name, 'custom-spawn-standard')
+  assert.equal(subagents.starts[0].request.agentOptions, undefined)
+  assert.equal(subagents.starts[0].request.persona, 'You are a researcher.')
+  assert.deepEqual(subagents.starts[0].request.toolFilter.allow, ['read', 'web_search'])
+  assert.equal(subagents.starts[0].request.maxDepth, 3)
+
+  const inherited = def({ id: 'def-fork', context: 'inherit' })
+  const catalog2 = { list: () => [inherited], get: () => inherited, watch(fn) { fn(); return () => {} } }
+  const forkEnv = makeCtx({ catalog: catalog2 })
+  applyDelegate(forkEnv.ctx)
+  const forkPair = makeAgent('root-fork')
+  const forkAgent = forkPair.agent
+  const forkScoped = forkPair.scoped
+  forkEnv.events.get('agent/created')({ agent: forkAgent })
+  await forkScoped.registered[0].execute({
+    definition_id: 'def-fork', description: 'review', prompt: 'review it',
+  }, { agent: forkAgent, signal: new AbortController().signal })
+  assert.equal(forkEnv.subagents.starts.at(-1).name, 'custom-fork-standard')
+})
+
+test('concrete models are validated and supplied as child options', async () => {
+  const concrete = def({
+    model: { kind: 'concrete', provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+  })
+  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  await scoped.registered[0].execute({
+    definition_id: 'def-1', description: 'work', prompt: 'go',
+  }, { agent, signal: new AbortController().signal })
+  assert.deepEqual(subagents.starts[0].request.agentOptions, {
+    provider: 'deepseek-official',
+    model: 'deepseek-v4-pro',
+  })
+})
+
+test('invalid models fail before child publication', async () => {
+  const concrete = def({ model: { kind: 'concrete', provider: 'bad', model: 'missing' } })
+  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({
+    catalog,
+    invalidModels: new Map([['bad/missing', true]]),
+  })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  await assert.rejects(
+    () => scoped.registered[0].execute({
+      definition_id: 'def-1', description: 'work', prompt: 'go',
+    }, { agent, signal: new AbortController().signal }),
+    /unavailable or invalid/)
+  assert.equal(subagents.starts.length, 0)
+})
+
+test('background execution uses the native continuable seam', async () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  const value = await scoped.registered[0].execute({
+    definition_id: 'def-1',
+    description: 'work',
+    prompt: 'go',
+    run_in_background: true,
+  }, { agent, signal: new AbortController().signal })
+  assert.deepEqual(value, { kind: 'background', subagentId: 'child-1' })
+  assert.equal(subagents.continuableStarts.length, 1)
+  assert.equal(subagents.continuableStarts[0].provider, 'spawn')
+  assert.equal(subagents.continuableStarts[0].label, 'Researcher: work')
+})
+
+test('foreground execution returns output and disposes the run', async () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  const value = await scoped.registered[0].execute({
+    definition_id: 'def-1', description: 'work', prompt: 'go',
+  }, { agent, signal: new AbortController().signal })
+  assert.equal(value.kind, 'foreground')
+  assert.deepEqual(value.output, [{ type: 'text', text: 'done' }])
+})
+
+test('simultaneous root agents share the catalog without duplicate registrations', () => {
+  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const first = makeAgent('root-a')
+  const second = makeAgent('root-b')
+  events.get('agent/created')({ agent: first.agent })
+  events.get('agent/created')({ agent: second.agent })
+  assert.equal(first.scoped.registered.length, 1)
+  assert.equal(second.scoped.registered.length, 1)
+  assert.notEqual(first.scoped.registered[0], second.scoped.registered[0])
+  events.get('agent/disposed')({ agent: first.agent })
+  assert.equal(first.scoped.disposed.length, 1)
+})
+
+test('child agents never receive delegate_agent now that recursion is retired', () => {
+  const catalog = {
+    list: () => [def({ id: 'def-create', capabilities: ['read_files'] })],
+    get: () => def(),
+    watch(fn) { fn(); return () => {} },
+  }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const child = makeAgent('child', ['subagent', 'subagent_fork', 'delegate_agent'], 1)
+  events.get('agent/created')({ agent: child.agent })
+  assert.equal(child.scoped.registered.length, 0)
+})
+
+test('async model validation omits stale concrete models from the directory', async () => {
+  const concrete = def({ model: { kind: 'concrete', provider: 'gone', model: 'missing' } })
+  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const { ctx, events, llm } = makeCtx({
+    catalog,
+    invalidModels: new Map([['gone/missing', true]]),
+  })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  await new Promise((resolvePromise) => setImmediate(resolvePromise))
+  await new Promise((resolvePromise) => setImmediate(resolvePromise))
+  assert.equal(llm.resolved.length, 1)
+  assert.equal(scoped.registered.length, 2)
+  assert.doesNotMatch(scoped.registered[1].description, /Researcher/)
+  assert.equal(scoped.registered[1].parameters.properties.definition_id.enum, undefined)
+})
+
+test('catalog updates re-register the tool for already live agents', () => {
+  const first = def()
+  let current = [first]
+  let listener
+  const catalog = {
+    list: () => current,
+    get: (id) => current.find((entry) => entry.id === id),
+    watch(fn) { listener = fn; fn(current); return () => { listener = undefined } },
+  }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  assert.equal(scoped.registered.length, 1)
+  assert.equal(scoped.disposed.length, 0)
+
+  const second = def({ id: 'def-2', name: 'Reviewer' })
+  current = [first, second]
+  listener(current)
+
+  assert.equal(scoped.registered.length, 2)
+  assert.equal(scoped.disposed.length, 1)
+  assert.match(scoped.registered[1].description, /Reviewer/)
+})
+
+test('plugin teardown disposes catalog watch, event listeners, and scoped tools', () => {
+  const catalog = {
+    list: () => [def()],
+    get: () => def(),
+    watch(fn) { fn(); return () => {} },
+  }
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  ctx.teardown()
+  assert.equal(scoped.disposed.length, 1)
+  assert.equal(events.has('agent/created'), false)
+})

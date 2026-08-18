@@ -1,0 +1,227 @@
+import { spawn } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
+const BROWSERS = join(ROOT, '.pw-browsers')
+const CHROME_LIBS = join(ROOT, '.chrome-libs/usr/lib/x86_64-linux-gnu')
+
+function dshBin() {
+  const npxRoot = resolve('/home/kaho/.npm/_npx')
+  if (existsSync(npxRoot)) {
+    for (const entry of readdirSync(npxRoot)) {
+      const candidate = join(npxRoot, entry, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  throw new Error('cannot locate @deepseek-ai/dsh/lib/bin.js')
+}
+
+function freePort() {
+  return new Promise((resolvePromise, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      server.close((error) => error ? reject(error) : resolvePromise(port))
+    })
+  })
+}
+
+async function waitFor(fn, timeoutMs = 30000, intervalMs = 200) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn()
+      if (value) return value
+    } catch (error) { last = error }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, intervalMs))
+  }
+  throw new Error(`waitFor timed out${last ? `: ${last}` : ''}`)
+}
+
+async function apiCall(base, method, payload) {
+  const response = await fetch(`${base}/api/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'client-request', rpcId: 'ui-e2e', method, payload }),
+  })
+  const body = await response.json()
+  if (!body.result?.ok) throw new Error(`${method} failed: ${JSON.stringify(body.result?.error ?? body)}`)
+  return body.result.value
+}
+
+async function openSubagents(page, base) {
+  await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 30000 })
+  await page.waitForTimeout(2500)
+  for (const name of ['Continue', 'Configure later']) {
+    const button = page.getByRole('button', { name })
+    if (await button.count()) {
+      await button.click({ force: true })
+      await page.waitForTimeout(400)
+    }
+  }
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.waitForTimeout(800)
+  const nav = page.locator('button').filter({ hasText: '子 Agent' })
+  await nav.first().click({ force: true })
+  await page.waitForTimeout(800)
+}
+
+async function main() {
+  if (!existsSync(join(BROWSERS, 'chromium_headless_shell-1234'))) {
+    throw new Error('Playwright browser not installed; run: PLAYWRIGHT_BROWSERS_PATH=.pw-browsers npx playwright install chromium')
+  }
+  process.env.PLAYWRIGHT_BROWSERS_PATH = BROWSERS
+  process.env.LD_LIBRARY_PATH = process.env.LD_LIBRARY_PATH
+    ? `${CHROME_LIBS}:${process.env.LD_LIBRARY_PATH}`
+    : CHROME_LIBS
+  const { chromium } = await import('playwright')
+
+  const home = mkdtempSync(join(tmpdir(), 'dsh-subagents-ui-'))
+  const profileDir = join(home, 'profiles/web')
+  const presetDir = join(home, '.agent-presets/custom-subagents')
+  mkdirSync(profileDir, { recursive: true })
+  mkdirSync(presetDir, { recursive: true })
+  writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-web',
+    private: true,
+    dependencies: { 'dsh-custom-subagents': `file:${ROOT}` },
+    dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
+  }, null, 2))
+  writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n- id: agent-presets\n  config:\n    default: custom-subagents\n`)
+  mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
+  symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), 'dir')
+  cpSync(join(ROOT, 'config/agent-presets/custom-subagents'), presetDir, { recursive: true })
+  writeFileSync(join(home, 'settings.yaml'), JSON.stringify({ 'custom-subagents': { definitions: [] } }, null, 2))
+
+  const webPort = await freePort()
+  const base = `http://127.0.0.1:${webPort}`
+  const web = spawn(process.execPath, [dshBin(), 'web', '--port', String(webPort)], {
+    cwd: ROOT,
+    env: { ...process.env, DSH_HOME: home },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  web.stdout.pipe(process.stdout)
+  web.stderr.pipe(process.stderr)
+  await waitFor(async () => {
+    try {
+      const value = await apiCall(base, 'settings.describe', {})
+      return value.namespaces !== undefined
+    } catch {
+      return false
+    }
+  })
+
+  let browser
+  try {
+    browser = await chromium.launch({ headless: true })
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+    const pageErrors = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
+    await openSubagents(page, base)
+
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await page.locator('#subagent-name').fill('UI Smoke Tester')
+    await page.locator('#subagent-description').fill('Created by the automated browser smoke test.')
+    await page.locator('#subagent-system-prompt').fill('You are a UI smoke test specialist.')
+    if ((await page.locator('body').innerText()).includes('Create subagents')) {
+      throw new Error('Create subagents should no longer be offered')
+    }
+    // Modes are independent from tool inheritance: select PTC while inheritance
+    // is still on (default) and confirm it persists.
+    await page.getByText('PTC 模式', { exact: true }).click()
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1200)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
+      throw new Error('saved specialist did not appear in the list view')
+    }
+
+    let settings = await apiCall(base, 'settings.describe', {})
+    let ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    let saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (!saved
+      || saved.inheritTools !== true
+      || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
+      throw new Error(`mode/inherit independence was not persisted: ${JSON.stringify(saved)}`)
+    }
+
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.getByText('工具继承父 Agent', { exact: true }).click()
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    if (!(await page.locator('body').innerText()).includes('Skills')) {
+      throw new Error('Skills capability should be offered when tool inheritance is off')
+    }
+    await page.getByText('Read files', { exact: true }).click()
+    await page.getByText('Web search', { exact: true }).click()
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1200)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
+      throw new Error('saved specialist did not appear in the list view')
+    }
+
+    settings = await apiCall(base, 'settings.describe', {})
+    ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (!saved
+      || JSON.stringify(saved.capabilities) !== JSON.stringify(['read_files', 'web_search'])
+      || saved.inheritTools !== false
+      || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
+      throw new Error(`settings write did not persist the expected definition: ${JSON.stringify(saved)}`)
+    }
+
+    await page.getByRole('button', { name: '复制', exact: true }).click()
+    await page.waitForTimeout(300)
+    if (await page.locator('#subagent-name').inputValue() !== 'UI Smoke Tester 副本') {
+      throw new Error('Duplicate did not propose a non-conflicting copy name')
+    }
+    await page.locator('button').filter({ hasText: '取消' }).last().click()
+    await page.waitForTimeout(500)
+
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.locator('#subagent-name').fill('UI Smoke Tester Renamed')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1000)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester Renamed')) {
+      throw new Error('edited name did not appear in the list view')
+    }
+
+    await page.getByRole('button', { name: '删除', exact: true }).click()
+    await page.waitForTimeout(300)
+    await page.getByRole('button', { name: '删除', exact: true }).last().click()
+    await page.waitForTimeout(1000)
+    if (!(await page.locator('body').innerText()).includes('还没有已保存的专业子 Agent')) {
+      throw new Error('delete did not return the catalog to the empty list state')
+    }
+    if (pageErrors.length > 0) throw new Error(`browser page errors: ${pageErrors.join('; ')}`)
+
+    console.log('UI E2E OK')
+    console.log(JSON.stringify({
+      created: true,
+      duplicateCancelPreservedCatalog: true,
+      renamed: 'UI Smoke Tester Renamed',
+      deleted: true,
+    }, null, 2))
+  } finally {
+    if (browser) await browser.close().catch(() => {})
+    web.kill('SIGTERM')
+    await Promise.race([
+      once(web, 'exit').catch(() => {}),
+      new Promise((resolvePromise) => setTimeout(resolvePromise, 2000)),
+    ])
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+main().catch((error) => {
+  console.error(error?.stack ?? error)
+  process.exitCode = 1
+})
