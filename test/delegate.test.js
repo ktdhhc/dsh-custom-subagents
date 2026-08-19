@@ -8,11 +8,12 @@ const FULL_VISIBLE = [
 ]
 
 function makeAgent(id, visible = FULL_VISIBLE, depth = 0) {
-  const scoped = { registered: [], disposed: [] }
+  const scoped = { registered: [], disposed: [], restrictions: [] }
   const agent = {
     id,
     options: { provider: 'deepseek-official', model: 'deepseek-v4-pro', subagentDepth: depth },
     session: { header: { id, delegationDepth: depth } },
+    visible,
     ctx: {
       tools: {
         register(definition) {
@@ -23,15 +24,38 @@ function makeAgent(id, visible = FULL_VISIBLE, depth = 0) {
             done = true
           }
         },
+        restrict(filter) {
+          scoped.restrictions.push(filter)
+          return () => {
+            const index = scoped.restrictions.indexOf(filter)
+            if (index >= 0) scoped.restrictions.splice(index, 1)
+          }
+        },
+        schemas(agentScope) {
+          return (agentScope?.visible ?? visible).map((name) => ({ name, description: name, parameters: {} }))
+        },
       },
     },
-    visible,
   }
   return { agent, scoped }
 }
 
+function makeCatalog(definitions, options = {}) {
+  const getFallback = options.getFallback
+  return {
+    list: () => definitions,
+    get: (id) => definitions.find((entry) => entry.id === id) ?? getFallback?.(),
+    blockNestedDelegation: options.blockNestedDelegation === true,
+    watch(fn) { fn(); return () => {} },
+  }
+}
+
 function makeCtx(options = {}) {
   const definitions = options.definitions ?? []
+  const blockNestedDelegation = options.blockNestedDelegation === true
+  const catalog = options.catalog ?? makeCatalog(definitions, { blockNestedDelegation })
+  const restrictions = []
+  const guards = []
   const providers = new Map(options.providers ?? [
     ['spawn', { name: 'spawn', inheritsParentContext: false, capabilities: { depthLimit: true, toolFilter: true, persona: true }, prepareContinuable() { return Promise.resolve({}) } }],
     ['fork', { name: 'fork', inheritsParentContext: true, capabilities: { depthLimit: true, toolFilter: true, persona: true }, prepareContinuable() { return Promise.resolve({}) } }],
@@ -77,13 +101,27 @@ function makeCtx(options = {}) {
   const ctx = {
     tools: {
       schemas(scope) {
-        return (scope?.visible ?? []).map((name) => ({ name, description: name, parameters: {} }))
+        return (scope?.visible ?? scope?.agent?.visible ?? []).map((name) => ({ name, description: name, parameters: {} }))
+      },
+      guard(fn) {
+        guards.push(fn)
+        return () => {
+          const index = guards.indexOf(fn)
+          if (index >= 0) guards.splice(index, 1)
+        }
+      },
+      restrict(filter) {
+        restrictions.push(filter)
+        return () => {
+          const index = restrictions.indexOf(filter)
+          if (index >= 0) restrictions.splice(index, 1)
+        }
       },
     },
     subagents,
     llm,
     get(name) {
-      if (name === 'subagentDefinitions') return options.catalog
+      if (name === 'subagentDefinitions') return catalog
       return undefined
     },
     root: null,
@@ -99,7 +137,7 @@ function makeCtx(options = {}) {
     },
   }
   ctx.root = ctx
-  return { ctx, subagents, llm, events, emit(name, payload) { events.get(name)?.(payload) } }
+  return { ctx, subagents, llm, events, catalog, guards, restrictions, emit(name, payload) { events.get(name)?.(payload) } }
 }
 
 const def = (overrides = {}) => ({
@@ -109,14 +147,14 @@ const def = (overrides = {}) => ({
   systemPrompt: 'You are a researcher.',
   model: { kind: 'parent' },
   context: 'fresh',
-  capabilities: ['read_files', 'web_search'],
+  tools: ['read', 'web_search'],
   modes: ['standard'],
   inheritTools: false,
   ...overrides,
 })
 
 test('registers one mode provider per context and supported preset mode', () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, subagents } = makeCtx({ catalog })
   applyDelegate(ctx)
   const names = subagents.registeredProviders.map((provider) => provider.name).sort()
@@ -131,7 +169,7 @@ test('registers one mode provider per context and supported preset mode', () => 
 })
 
 test('registers one per-agent delegate_agent tool with a deterministic directory', () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
 
@@ -147,8 +185,8 @@ test('registers one per-agent delegate_agent tool with a deterministic directory
 })
 
 test('unusable definitions are omitted from the directory but direct calls fail explicitly', async () => {
-  const definition = def({ capabilities: ['edit_files', 'run_commands'] })
-  const catalog = { list: () => [definition], get: () => definition, watch(fn) { fn(); return () => {} } }
+  const definition = def({ tools: ['write', 'edit', 'shell'] })
+  const catalog = makeCatalog([definition])
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
 
@@ -171,9 +209,9 @@ test('unusable definitions are omitted from the directory but direct calls fail 
 test('inherit-parent specialists pass an agent-control deny filter to native spawn', async () => {
   const inherited = def({
     inheritTools: true,
-    capabilities: [],
+    tools: [],
   })
-  const catalog = { list: () => [inherited], get: () => inherited, watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([inherited])
   const { ctx, subagents, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root', FULL_VISIBLE)
@@ -192,11 +230,11 @@ test('inherit-parent specialists pass an agent-control deny filter to native spa
   ].sort())
 })
 
-test('restricted specialists gain native agent tools only with Create subagents', async () => {
+test('restricted specialists never gain native agent tools from a definition', async () => {
   const recursive = def({
-    capabilities: ['read_files', 'create_subagents'],
+    tools: ['read'],
   })
-  const catalog = { list: () => [recursive], get: () => recursive, watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([recursive])
   const { ctx, subagents, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root', FULL_VISIBLE)
@@ -204,13 +242,11 @@ test('restricted specialists gain native agent tools only with Create subagents'
   await scoped.registered[0].execute({
     definition_id: 'def-1', description: 'delegate', prompt: 'go',
   }, { agent, signal: new AbortController().signal })
-  assert.deepEqual([...subagents.starts[0].request.toolFilter.allow].sort(), [
-    'interrupt_agent', 'list_agents', 'read', 'send_message', 'subagent', 'subagent_fork',
-  ].sort())
+  assert.deepEqual(subagents.starts[0].request.toolFilter.allow, ['read'])
 })
 
 test('fresh context uses spawn, inherit uses fork, and parent model sends no override', async () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, subagents, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root')
@@ -229,7 +265,7 @@ test('fresh context uses spawn, inherit uses fork, and parent model sends no ove
   assert.equal(subagents.starts[0].request.maxDepth, 3)
 
   const inherited = def({ id: 'def-fork', context: 'inherit' })
-  const catalog2 = { list: () => [inherited], get: () => inherited, watch(fn) { fn(); return () => {} } }
+  const catalog2 = makeCatalog([inherited])
   const forkEnv = makeCtx({ catalog: catalog2 })
   applyDelegate(forkEnv.ctx)
   const forkPair = makeAgent('root-fork')
@@ -246,7 +282,7 @@ test('concrete models are validated and supplied as child options', async () => 
   const concrete = def({
     model: { kind: 'concrete', provider: 'deepseek-official', model: 'deepseek-v4-pro' },
   })
-  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([concrete])
   const { ctx, subagents, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root')
@@ -262,7 +298,7 @@ test('concrete models are validated and supplied as child options', async () => 
 
 test('invalid models fail before child publication', async () => {
   const concrete = def({ model: { kind: 'concrete', provider: 'bad', model: 'missing' } })
-  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([concrete])
   const { ctx, subagents, events } = makeCtx({
     catalog,
     invalidModels: new Map([['bad/missing', true]]),
@@ -279,7 +315,7 @@ test('invalid models fail before child publication', async () => {
 })
 
 test('background execution uses the native continuable seam', async () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, subagents, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root')
@@ -297,7 +333,7 @@ test('background execution uses the native continuable seam', async () => {
 })
 
 test('foreground execution returns output and disposes the run', async () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root')
@@ -310,7 +346,7 @@ test('foreground execution returns output and disposes the run', async () => {
 })
 
 test('simultaneous root agents share the catalog without duplicate registrations', () => {
-  const catalog = { list: () => [def()], get: () => def(), watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([def()])
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const first = makeAgent('root-a')
@@ -325,11 +361,7 @@ test('simultaneous root agents share the catalog without duplicate registrations
 })
 
 test('child agents never receive delegate_agent now that recursion is retired', () => {
-  const catalog = {
-    list: () => [def({ id: 'def-create', capabilities: ['read_files'] })],
-    get: () => def(),
-    watch(fn) { fn(); return () => {} },
-  }
+  const catalog = makeCatalog([def({ id: 'def-create', tools: ['read'] })], { getFallback: () => def() })
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
 
@@ -340,7 +372,7 @@ test('child agents never receive delegate_agent now that recursion is retired', 
 
 test('async model validation omits stale concrete models from the directory', async () => {
   const concrete = def({ model: { kind: 'concrete', provider: 'gone', model: 'missing' } })
-  const catalog = { list: () => [concrete], get: () => concrete, watch(fn) { fn(); return () => {} } }
+  const catalog = makeCatalog([concrete])
   const { ctx, events, llm } = makeCtx({
     catalog,
     invalidModels: new Map([['gone/missing', true]]),
@@ -363,6 +395,7 @@ test('catalog updates re-register the tool for already live agents', () => {
   const catalog = {
     list: () => current,
     get: (id) => current.find((entry) => entry.id === id),
+    blockNestedDelegation: false,
     watch(fn) { listener = fn; fn(current); return () => { listener = undefined } },
   }
   const { ctx, events } = makeCtx({ catalog })
@@ -382,11 +415,7 @@ test('catalog updates re-register the tool for already live agents', () => {
 })
 
 test('plugin teardown disposes catalog watch, event listeners, and scoped tools', () => {
-  const catalog = {
-    list: () => [def()],
-    get: () => def(),
-    watch(fn) { fn(); return () => {} },
-  }
+  const catalog = makeCatalog([def()])
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
   const { agent, scoped } = makeAgent('root')
@@ -394,4 +423,57 @@ test('plugin teardown disposes catalog watch, event listeners, and scoped tools'
   ctx.teardown()
   assert.equal(scoped.disposed.length, 1)
   assert.equal(events.has('agent/created'), false)
+})
+
+test('disabled definitions are omitted from the directory but direct calls fail explicitly', async () => {
+  const disabled = def({ enabled: false })
+  const catalog = makeCatalog([disabled])
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root')
+  events.get('agent/created')({ agent })
+  assert.doesNotMatch(scoped.registered[0].description, /Researcher/)
+
+  await assert.rejects(
+    () => scoped.registered[0].execute({
+      definition_id: 'def-1',
+      description: 'check it',
+      prompt: 'do it',
+    }, { agent, signal: new AbortController().signal }),
+    /disabled/)
+})
+
+test('nested delegation policy does not grant creation tools to delegated specialists', async () => {
+  const recursive = def({ tools: ['read'] })
+  const catalog = makeCatalog([recursive], { blockNestedDelegation: true })
+  const { ctx, subagents, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const { agent, scoped } = makeAgent('root', FULL_VISIBLE)
+  events.get('agent/created')({ agent })
+  await scoped.registered[0].execute({
+    definition_id: 'def-1', description: 'delegate', prompt: 'go',
+  }, { agent, signal: new AbortController().signal })
+  assert.deepEqual(subagents.starts[0].request.toolFilter.allow, ['read'])
+})
+
+test('nested delegation guard rejects creation tools for depth-greater-than-zero agents', () => {
+  const catalog = makeCatalog([def()], { blockNestedDelegation: true })
+  const { ctx, events, guards } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+  events.get('agent/created')({ agent: child.agent })
+  assert.equal(guards.length, 1)
+  const reason = guards[0]({ name: 'subagent', agent: child.agent })
+  assert.match(String(reason), /Nested subagent creation is disabled/)
+  assert.equal(guards[0]({ name: 'list_agents', agent: child.agent }), undefined)
+  assert.equal(guards[0]({ name: 'subagent', agent: makeAgent('root').agent }), undefined)
+})
+
+test('nested delegation policy hides creation tools from child agent surfaces', () => {
+  const catalog = makeCatalog([def()], { blockNestedDelegation: true })
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+  events.get('agent/created')({ agent: child.agent })
+  assert.deepEqual(child.scoped.restrictions, [{ deny: ['subagent', 'subagent_fork'] }])
 })

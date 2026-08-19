@@ -2,12 +2,13 @@
 
 DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition Catalog、一个 Settings → 子 Agent（Subagents）页面，以及模型侧的单个 `delegate_agent` 工具。
 
-实现依据仓库内 `SPEC.md`。核心承诺：
+实现依据仓库内 `docs/specs/01-custom-subagent-definitions.md`，以及修订工具词汇、列表/编辑器与嵌套委派治理的 `docs/specs/02-subagents-settings-and-nesting-policy.md`。核心承诺：
 
 - 每个定义只有 Name 一个可见身份；插件生成并保留稳定隐藏 id。
 - 定义是配置，实例是原生 DSH 子会话；编辑/删除定义只影响未来的委派。
-- 工具能力是全有或全无的限制性解析，绝不授予父会话没有的工具。
+- 工具令牌是全有或全无的限制性解析，绝不授予父会话没有的工具。
 - 前端只有列表和单表单编辑器两个主视图，不暴露 provider、allow/deny、深度、后台模式等 DSH 内部概念。
+- 子 Agent 创建与控制不按定义勾选；是否禁止套娃由列表页「禁止嵌套委派」统一控制。
 
 ## 架构
 
@@ -16,7 +17,7 @@ DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition
 | Host | `lib/index.js` | 注册 `custom-subagents` settings namespace，提供共享 Definition Catalog（schema 校验、唯一名称、乐观并发） |
 | Host/Client | `lib/client.js` | Settings → 子 Agent 列表和编辑器（中文 UI），通过 `ctx.settingsScope` 读写定义 |
 | Agent Preset | `lib/delegate.js` | 为每个 Agent 注册一个 `delegate_agent` 工具，目录按当前会话可见工具过滤 |
-| 纯领域层 | `lib/domain.js` | 定义 schema、能力映射、模式校验、委派快照、目录截断等可单测逻辑 |
+| 纯领域层 | `lib/domain.js` | 定义 schema、工具令牌映射、模式校验、委派快照、目录截断等可单测逻辑 |
 | 模式 Provider | `lib/mode-provider.js` | 需要显式挂载所选模式时（关闭工具继承，或开启继承但选择非标准模式），按模式挂载 standard/code/cordis 的 in-process 子 Agent |
 
 委派执行复用 DSH seam：
@@ -26,7 +27,7 @@ DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition
 - 非标准模式 → 插件注册的 `custom-spawn-*` / `custom-fork-*` provider，显式挂载所选 Agent Preset
 - System prompt → child persona
 - Model = Parent Model 时不传 agentOptions；具体模型传 provider/model options
-- Tool Capabilities → `{ allow: [...] }` 工具过滤器
+- 自定义工具令牌 → `{ allow: [...] }` 工具过滤器；继承父工具时 → 排除创建/控制类工具的 deny 过滤器
 - 前台返回原生 Subagent 结果；后台使用 `startContinuable`，由原生 `send_message` / `interrupt_agent` 继续控制
 
 ## 文件
@@ -45,7 +46,7 @@ scripts/run-web.mjs                      DSH_HOME 隔离启动 Web
 
 ```bash
 npm install
-npm test          # 39 个单元/集成测试
+npm test          # 单元/集成测试
 npm run test:e2e  # 起临时 DSH_HOME + mock LLM，跑真实 session → delegate_agent → 子 Agent
 npm run test:ui   # 起临时 DSH_HOME + Playwright，跑 Settings → 子 Agent 真实浏览器交互
 ```
@@ -95,24 +96,30 @@ npm run web -- --port 3081
    `$DSH_HOME/.agent-presets/custom-subagents`。
 4. 重启 `dsh web`。
 
-## 能力映射
+## 工具令牌
 
-| 用户能力 | 原始 DSH 工具 |
+自定义网格中勾选的令牌与委派时授予的原始工具一致（`shell` 除外，按 Host 平台解析）：
+
+| 令牌 | 原始 DSH 工具 |
 | --- | --- |
-| Read files | `read` |
-| Search files | `glob`, `grep` |
-| Edit files | `write`, `edit` |
-| Run commands | Linux/macOS `bash`；Windows `pwsh` |
-| Web search | `web_search` |
-| Skills | `skill` |
+| `read` | `read` |
+| `glob` | `glob` |
+| `grep` | `grep` |
+| `write` | `write` |
+| `edit` | `edit` |
+| `shell` | Linux/macOS `bash`；Windows `pwsh` |
+| `web_search` | `web_search` |
+| `skill` | `skill` |
 
-`Create subagents` 已从产品词汇表中移除，子 Agent 不再获得 `delegate_agent`。
+定义不存储、也不授予子 Agent 创建与控制工具（`subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent`）。专业子 Agent 永不获得 `delegate_agent`。旧能力 `create_subagents` 与已退役令牌 `agent_control` 在加载时丢弃。
+
+是否允许子 Agent 再创建子 Agent，由 Settings → 子 Agent 列表页的「禁止嵌套委派」统一控制（默认关闭）。开启后，深度大于 0 的子 Agent 看不到也无法调用 `subagent` / `subagent_fork`；根 Agent 不受影响。
 
 固定后端递归深度上限：`HARD_MAX_DEPTH = 3`。
 
 ## 模式与工具继承
 
 - `modes` 是子 Agent 的独立属性，放在配置开头：`standard` 固定启用且不可取消，可选 `code`（PTC 模式）和 `cordis`（创造模式），`minimal`（极简模式）不可选。
-- `inheritTools` 是“工具”区域的选项，默认开启，且与模式选择解耦：开启时不限制模式选择，子 Agent 在所选模式下运行，同时继承父 Agent 当前可见的工具。
-- 关闭继承后，才可单独配置工具能力；前台执行使用插件注册的 `custom-spawn-*` / `custom-fork-*` provider，按所选模式挂载 `standard` / `code` / `cordis` Agent Preset。
+- `inheritTools` 是“工具”区域的选项，默认开启，且与模式选择解耦：开启时不限制模式选择，子 Agent 在所选模式下运行，同时继承父 Agent 当前可见的常规工具；创建与控制类工具不会自动继承。
+- 关闭继承后，才可单独勾选上方令牌表中的自定义工具；前台执行使用插件注册的 `custom-spawn-*` / `custom-fork-*` provider，按所选模式挂载 `standard` / `code` / `cordis` Agent Preset。
 - 后台执行仅在标准模式时开放（沿用原生 continuable seam）；非标准模式的后台委派会明确失败，不会静默降级。

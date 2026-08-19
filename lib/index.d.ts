@@ -8,13 +8,15 @@ export interface SubagentDefinition {
   systemPrompt: string
   model: { kind: 'parent' } | { kind: 'concrete'; provider: string; model: string }
   context: 'fresh' | 'inherit'
-  capabilities: string[]
+  tools: string[]
   modes: string[]
   inheritTools: boolean
+  enabled?: boolean
 }
 
 export interface DefinitionCatalog {
   readonly definitions: readonly SubagentDefinition[]
+  readonly blockNestedDelegation: boolean
   list(): readonly SubagentDefinition[]
   get(id: string): SubagentDefinition | undefined
   replace(definitions: readonly SubagentDefinition[], options?: { expectedRevision?: number }): Promise<{ definitions: readonly SubagentDefinition[]; revision: number }>

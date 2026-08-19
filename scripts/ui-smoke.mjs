@@ -135,6 +135,9 @@ async function main() {
     if ((await page.locator('body').innerText()).includes('Create subagents')) {
       throw new Error('Create subagents should no longer be offered')
     }
+    if ((await page.locator('body').innerText()).includes('子 Agent 控制')) {
+      throw new Error('agent control should not be offered per definition in the editor')
+    }
     // Modes are independent from tool inheritance: select PTC while inheritance
     // is still on (default) and confirm it persists.
     await page.getByText('PTC 模式', { exact: true }).click()
@@ -154,14 +157,12 @@ async function main() {
     }
 
     await page.getByRole('button', { name: '编辑', exact: true }).click()
-    await page.getByText('工具继承父 Agent', { exact: true }).click()
-    await page.getByRole('button', { name: '编辑', exact: true }).click()
-    if (!(await page.locator('body').innerText()).includes('Skills')) {
-      throw new Error('Skills capability should be offered when tool inheritance is off')
+    await page.getByText('自定义可用工具', { exact: true }).click()
+    if (!(await page.locator('body').innerText()).includes('skill')) {
+      throw new Error('skill tool token should be offered when custom tools are selected')
     }
-    await page.getByText('Read files', { exact: true }).click()
-    await page.getByText('Web search', { exact: true }).click()
-    await page.getByRole('button', { name: '完成', exact: true }).click()
+    await page.getByText('read', { exact: true }).click()
+    await page.getByText('web_search', { exact: true }).click()
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForTimeout(1200)
     if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
@@ -172,7 +173,7 @@ async function main() {
     ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
     saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
     if (!saved
-      || JSON.stringify(saved.capabilities) !== JSON.stringify(['read_files', 'web_search'])
+      || JSON.stringify(saved.tools) !== JSON.stringify(['read', 'web_search'])
       || saved.inheritTools !== false
       || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
       throw new Error(`settings write did not persist the expected definition: ${JSON.stringify(saved)}`)

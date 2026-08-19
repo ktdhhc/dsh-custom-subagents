@@ -2,7 +2,7 @@
 
 ## 子 Agent 定义（Subagent Definition）
 
-用户创建并可重复使用的专业子 Agent 描述。它拥有稳定的隐藏身份，以及用户可见的名称、用途描述、系统 Prompt、模型选择、上下文来源和工具能力。它是配置，不是正在运行的 Agent。
+用户创建并可重复使用的专业子 Agent 描述。它拥有稳定的隐藏身份，以及用户可见的名称、用途描述、系统 Prompt、模型选择、上下文来源、工具令牌、可用模式和启用状态。它是配置，不是正在运行的 Agent。
 
 ## 子 Agent 实例（Subagent Instance）
 
@@ -10,7 +10,7 @@
 
 ## 定义目录（Definition Catalog）
 
-保存的全部子 Agent 定义的集合，可供新的或已经存在的父 Session 使用。父 Agent 根据目录中的名称和用途描述选择专业角色。
+保存的全部子 Agent 定义的集合，可供新的或已经存在的父 Session 使用。父 Agent 根据目录中的名称和用途描述选择专业角色。禁用定义仍留在目录和设置页中，但不进入 `delegate_agent` 的可用目录。
 
 ## 委派（Delegation）
 
@@ -20,9 +20,21 @@
 
 子 Agent 实例使用全新对话，或继承父 Agent 已完成轮次的选择。父 Agent 当前尚未结束的轮次永远不会被继承。
 
-## 工具能力（Tool Capability）
+## 工具令牌（Tool Token）
 
-面向用户的能力分组，例如“读取文件”“搜索文件”“编辑文件”“运行命令”“Web 搜索”或“创建子 Agent”。工具能力会解析为当前父 Session 已有的 DSH 工具。它可以收紧继承工具，但不能授予父 Session 不具备的工具。
+定义上存储、并在编辑器自定义网格中勾选的原始 DSH 工具名。当前词汇表为：`read`、`glob`、`grep`、`write`、`edit`、`shell`、`web_search`、`skill`。`shell` 是平台自适应项，委派时在 Host 上解析为 `bash`（Linux/macOS）或 `pwsh`（Windows）。
+
+自定义网格不包含子 Agent 创建与控制工具。令牌解析是限制性的全有或全无：解析出的原始工具必须全部存在于父会话可见面，否则该定义对该会话不可用；绝不授予父会话没有的工具。
+
+旧能力词汇在加载时确定展开为上述令牌（例如「搜索文件」→ `glob`、`grep`）。`create_subagents` 与已退役的 `agent_control` 令牌在解码时丢弃，不写入定义。
+
+## 工具继承（Tool Inheritance）
+
+定义可选择继承父 Agent 当前可见的常规工具，或改用自定义令牌集合。两种模式互斥。继承时排除创建与控制类工具（`subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent`、`delegate_agent`）。
+
+## 嵌套委派策略（Nested Delegation Policy）
+
+列表页上独立于任何单个定义的全局开关「禁止嵌套委派」。开启后，深度大于 0 的子 Agent 不得调用创建类工具（`subagent`、`subagent_fork`），无论由自定义委派还是原生工具创建；根 Agent 不受影响。这是套娃治理的唯一产品控制点，不按定义单独授权。控制类工具（`list_agents`、`send_message`、`interrupt_agent`）不在拦截范围内。
 
 ## 父模型（Parent Model）
 

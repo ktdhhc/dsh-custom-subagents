@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   CAPABILITY_IDS,
+  TOOL_TOKEN_IDS,
+  DEFINITION_TOOL_TOKEN_IDS,
   CONTEXT_SOURCES,
   HARD_MAX_DEPTH,
   SETTINGS_SCHEMA,
@@ -20,6 +22,9 @@ import {
   decodePersistedDefinition,
   PERSISTED_SETTINGS_SCHEMA,
   renderCatalogDirectory,
+  isDefinitionEnabled,
+  applyNestedDelegationPolicyToToolFilter,
+  filterDelegationDefinitions,
 } from '../lib/domain.js'
 
 const baseInput = () => ({
@@ -28,7 +33,7 @@ const baseInput = () => ({
   systemPrompt: 'You are a careful code reviewer.',
   model: { kind: 'parent' },
   context: 'fresh',
-  capabilities: ['read_files', 'search_files'],
+  tools: ['read', 'glob', 'grep'],
 })
 
 test('creates a valid definition with a stable hidden id', () => {
@@ -37,7 +42,79 @@ test('creates a valid definition with a stable hidden id', () => {
   assert.match(first.id, /^[0-9a-f-]{36}$/)
   assert.notEqual(first.id, second.id)
   assert.equal(first.model.kind, 'parent')
-  assert.deepEqual(first.capabilities, ['read_files', 'search_files'])
+  assert.deepEqual(first.tools, ['read', 'glob', 'grep'])
+  assert.equal(first.enabled, true)
+})
+
+test('decodePersistedDefinition defaults missing enabled to true', () => {
+  const raw = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Reviewer',
+    description: 'Reviews code.',
+    systemPrompt: 'You review code.',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    tools: ['read'],
+    modes: ['standard'],
+    inheritTools: false,
+  }
+  assert.equal(decodePersistedDefinition(raw).enabled, true)
+})
+
+test('isDefinitionEnabled treats missing and explicit false differently', () => {
+  assert.equal(isDefinitionEnabled({ enabled: true }), true)
+  assert.equal(isDefinitionEnabled({}), true)
+  assert.equal(isDefinitionEnabled({ enabled: false }), false)
+})
+
+test('applyNestedDelegationPolicyToToolFilter removes creation tools when policy is on', () => {
+  const filtered = applyNestedDelegationPolicyToToolFilter({
+    allow: ['read', 'subagent', 'subagent_fork', 'list_agents'],
+  }, true)
+  assert.deepEqual(filtered.allow, ['read', 'list_agents'])
+})
+
+test('decodePersistedDefinition migrates legacy read_files capability to read tool token', () => {
+  const raw = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Reviewer',
+    description: 'Reviews code.',
+    systemPrompt: 'You review code.',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    capabilities: ['read_files'],
+    modes: ['standard'],
+    inheritTools: false,
+  }
+  const decoded = decodePersistedDefinition(raw)
+  assert.deepEqual(decoded.tools, ['read'])
+  assert.equal(decoded.capabilities, undefined)
+})
+
+test('decodePersistedDefinition migrates legacy search_files capability to glob and grep tokens', () => {
+  const raw = {
+    id: '11111111-1111-4111-8111-111111111111',
+    name: 'Searcher',
+    description: 'Searches code.',
+    systemPrompt: 'You search code.',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    capabilities: ['search_files'],
+    modes: ['standard'],
+    inheritTools: false,
+  }
+  const decoded = decodePersistedDefinition(raw)
+  assert.deepEqual(decoded.tools, ['glob', 'grep'])
+})
+
+test('normalizeDefinitionInput deduplicates mixed legacy capabilities and explicit tools', () => {
+  const { normalized, errors } = normalizeDefinitionInput({
+    ...baseInput(),
+    tools: ['write'],
+    capabilities: ['read_files', 'search_files'],
+  })
+  assert.deepEqual(errors, [])
+  assert.deepEqual(normalized.tools, ['write', 'read', 'glob', 'grep'])
 })
 
 test('normalizeDefinitionInput trims display strings and validates required fields', () => {
@@ -47,7 +124,7 @@ test('normalizeDefinitionInput trims display strings and validates required fiel
     systemPrompt: '   ',
     model: { kind: 'concrete', provider: '', model: 'm' },
     context: 'nonsense',
-    capabilities: ['wat'],
+    tools: ['wat'],
   })
   assert.ok(errors.length >= 5)
   assert.equal(normalized.name, '')
@@ -74,12 +151,12 @@ test('duplicate visible names are rejected case-insensitively', () => {
 })
 
 test('resolveToolFilter is deterministic, deduplicates, and never grants absent tools', () => {
-  const filter = resolveToolFilter(['read_files', 'search_files'], [
+  const filter = resolveToolFilter(['read', 'glob', 'grep'], [
     'read', 'glob', 'grep', 'bash', 'web_search',
   ])
   assert.deepEqual(filter.allow, ['read', 'glob', 'grep'])
 
-  const combined = resolveToolFilter(['read_files', 'search_files', 'edit_files'], [
+  const combined = resolveToolFilter(['read', 'glob', 'grep', 'write', 'edit'], [
     'read', 'glob', 'grep', 'write', 'edit',
   ])
   assert.deepEqual(combined.allow, ['read', 'glob', 'grep', 'write', 'edit'])
@@ -87,39 +164,39 @@ test('resolveToolFilter is deterministic, deduplicates, and never grants absent 
 
 test('resolveToolFilter fails all-or-nothing when any required tool is missing', () => {
   assert.throws(
-    () => resolveToolFilter(['search_files'], ['read', 'glob']),
+    () => resolveToolFilter(['glob', 'grep'], ['read', 'glob']),
     CapabilityResolutionError)
 })
 
-test('unknown capabilities and unknown internal tools fail loudly', () => {
-  assert.throws(() => resolveToolFilter(['not_a_capability'], ['x']), CapabilityResolutionError)
+test('unknown tool tokens and unknown internal tools fail loudly', () => {
+  assert.throws(() => resolveToolFilter(['not_a_token'], ['x']), CapabilityResolutionError)
 })
 
-test('Create subagents maps to native agent control tools when they are visible', () => {
-  assert.equal(CAPABILITY_IDS.includes('create_subagents'), true)
+test('agent_control maps to native agent control tools when they are visible', () => {
+  assert.equal(TOOL_TOKEN_IDS.includes('agent_control'), true)
   const visible = [
     'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
   ]
-  const filter = resolveToolFilter(['create_subagents'], visible)
+  const filter = resolveToolFilter(['agent_control'], visible)
   assert.deepEqual(filter.allow, visible)
 })
 
-test('Create subagents fails all-or-nothing when any agent control tool is missing', () => {
+test('agent_control fails all-or-nothing when any agent control tool is missing', () => {
   assert.throws(
-    () => resolveToolFilter(['create_subagents'], ['subagent', 'subagent_fork']),
+    () => resolveToolFilter(['agent_control'], ['subagent', 'subagent_fork']),
     CapabilityResolutionError)
 })
 
-test('Skills maps to the skill loader', () => {
-  assert.equal(CAPABILITY_IDS.includes('load_skills'), true)
-  const filter = resolveToolFilter(['load_skills'], ['skill'], { delegateToolName: 'delegate_agent' })
+test('skill maps to the skill loader', () => {
+  assert.equal(TOOL_TOKEN_IDS.includes('skill'), true)
+  const filter = resolveToolFilter(['skill'], ['skill'], { delegateToolName: 'delegate_agent' })
   assert.deepEqual(filter.allow, ['skill'])
-  assert.throws(() => resolveToolFilter(['load_skills'], ['read']), CapabilityResolutionError)
+  assert.throws(() => resolveToolFilter(['skill'], ['read']), CapabilityResolutionError)
 })
 
-test('run commands maps deterministically by platform', () => {
-  assert.deepEqual(resolveToolFilter(['run_commands'], ['bash'], { platform: 'linux' }).allow, ['bash'])
-  assert.deepEqual(resolveToolFilter(['run_commands'], ['pwsh'], { platform: 'win32' }).allow, ['pwsh'])
+test('shell maps deterministically by platform', () => {
+  assert.deepEqual(resolveToolFilter(['shell'], ['bash'], { platform: 'linux' }).allow, ['bash'])
+  assert.deepEqual(resolveToolFilter(['shell'], ['pwsh'], { platform: 'win32' }).allow, ['pwsh'])
 })
 
 test('inherit-parent tool access denies agent control tools present on the parent', () => {
@@ -196,7 +273,7 @@ test('settings schema is versioned and defaults to an empty catalog', () => {
   assert.deepEqual(value.definitions, [])
 })
 
-test('settings schema migrates legacy create_subagents and locks standard mode', () => {
+test('settings schema drops legacy create_subagents and locks standard mode', () => {
   const value = SETTINGS_SCHEMA({ definitions: [{
     id: 'legacy',
     name: 'Legacy',
@@ -205,32 +282,31 @@ test('settings schema migrates legacy create_subagents and locks standard mode',
     capabilities: ['read_files', 'create_subagents'],
     modes: ['minimal', 'code'],
   }] })
-  assert.deepEqual(value.definitions[0].capabilities, ['read_files', 'create_subagents'])
+  assert.deepEqual(value.definitions[0].tools, ['read'])
   assert.deepEqual(value.definitions[0].modes, ['standard', 'code'])
   assert.equal(value.definitions[0].inheritTools, true)
 })
 
-test('restricted capabilities mode grants agent control tools only with Create subagents', () => {
+test('restricted tools mode never grants agent control tools from a definition', () => {
   const parentVisible = [
     'read', 'glob', 'grep', 'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
   ]
-  const without = resolveDelegation(
-    createDefinition({ ...baseInput(), inheritTools: false, capabilities: ['read_files'] }),
-    { visibleToolNames: parentVisible },
-  )
-  assert.deepEqual(without.toolFilter.allow, ['read'])
-
-  const withCreate = resolveDelegation(
-    createDefinition({ ...baseInput(), inheritTools: false, capabilities: ['read_files', 'create_subagents'] }),
-    { visibleToolNames: parentVisible },
-  )
-  assert.deepEqual(withCreate.toolFilter.allow, [
-    'read', 'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
-  ])
+  const leftover = decodePersistedDefinition({
+    id: 'legacy-control',
+    name: 'Legacy Control',
+    description: 'd',
+    systemPrompt: 's',
+    inheritTools: false,
+    tools: ['read', 'agent_control'],
+  })
+  assert.deepEqual(leftover.tools, ['read'])
+  const resolved = resolveDelegation(leftover, { visibleToolNames: parentVisible })
+  assert.deepEqual(resolved.toolFilter.allow, ['read'])
 })
 
-test('capability and context vocabularies stay deliberately small', () => {
-  assert.equal(CAPABILITY_IDS.length, 7)
+test('tool token and context vocabularies stay deliberately small', () => {
+  assert.equal(DEFINITION_TOOL_TOKEN_IDS.length, 8)
+  assert.equal(TOOL_TOKEN_IDS.length, 9)
   assert.deepEqual(CONTEXT_SOURCES, ['fresh', 'inherit'])
 })
 

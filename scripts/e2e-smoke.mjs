@@ -98,7 +98,7 @@ async function main() {
         systemPrompt: 'You are a careful code reviewer.',
         model: { kind: 'parent' },
         context: 'fresh',
-        capabilities: ['read_files', 'search_files'],
+        tools: ['read', 'glob', 'grep'],
         modes: ['standard'],
         inheritTools: false,
       }],
@@ -197,7 +197,7 @@ async function main() {
       throw new Error(`restrictive child tools mismatch: ${JSON.stringify(childRequest.toolNames)}`)
     }
     if (childRequest.toolNames.some((name) => ['write', 'edit', 'bash', 'web_search', 'subagent'].includes(name))) {
-      throw new Error('child received tools outside its selected capabilities')
+      throw new Error('child received tools outside its selected tool tokens')
     }
 
     // Second scenario: Skills capability maps to the native `skill` loader, and
@@ -211,7 +211,7 @@ async function main() {
       systemPrompt: 'You are a skill specialist.',
       model: { kind: 'parent' },
       context: 'fresh',
-      capabilities: ['load_skills'],
+      tools: ['skill'],
       modes: ['standard'],
       inheritTools: false,
     }
@@ -263,7 +263,7 @@ async function main() {
       systemPrompt: 'You are a mode tester.',
       model: { kind: 'parent' },
       context: 'fresh',
-      capabilities: ['read_files'],
+      tools: ['read'],
       modes: ['standard', 'code'],
       inheritTools: false,
     }
@@ -315,7 +315,7 @@ async function main() {
       systemPrompt: 'You are an inherited mode tester.',
       model: { kind: 'parent' },
       context: 'fresh',
-      capabilities: [],
+      tools: [],
       modes: ['standard', 'code'],
       inheritTools: true,
     }
@@ -359,17 +359,18 @@ async function main() {
       }
     }
 
-    // Fifth scenario: explicit Create subagents capability grants native recursive tools.
+    // Fifth scenario: leftover agent_control on a definition is stripped and
+    // does not grant native recursive tools. Nested creation is list-page only.
     const settingsView5 = await apiCall(base, 'settings.describe', {})
     const customNs5 = settingsView5.namespaces.find((entry) => entry.ns === 'custom-subagents')
     const recursiveDefinition = {
       id: '55555555-5555-4555-8555-555555555555',
       name: 'Recursive Specialist',
-      description: 'May create native subagents when explicitly granted.',
+      description: 'Must not receive native subagent tools from a definition.',
       systemPrompt: 'You are a recursive specialist.',
       model: { kind: 'parent' },
       context: 'fresh',
-      capabilities: ['read_files', 'create_subagents'],
+      tools: ['read', 'agent_control'],
       modes: ['standard'],
       inheritTools: false,
     }
@@ -394,13 +395,13 @@ async function main() {
     const state5 = await readJson(`http://127.0.0.1:${mockPort}/state`)
     const recursiveChild = state5.requests.find((request) => request.childKind === 'recursive-specialist')
     if (!recursiveChild) throw new Error('recursive specialist child never ran')
-    for (const required of ['read', 'subagent', 'subagent_fork']) {
-      if (!recursiveChild.toolNames.includes(required)) {
-        throw new Error(`recursive child missing ${required}: ${JSON.stringify(recursiveChild.toolNames)}`)
-      }
+    if (JSON.stringify([...recursiveChild.toolNames].sort()) !== JSON.stringify(['read'])) {
+      throw new Error(`recursive child tools mismatch: ${JSON.stringify(recursiveChild.toolNames)}`)
     }
-    if (recursiveChild.toolNames.includes('delegate_agent')) {
-      throw new Error(`recursive child received delegate_agent: ${JSON.stringify(recursiveChild.toolNames)}`)
+    for (const forbidden of ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent', 'delegate_agent']) {
+      if (recursiveChild.toolNames.includes(forbidden)) {
+        throw new Error(`recursive child received agent control tool ${forbidden}: ${JSON.stringify(recursiveChild.toolNames)}`)
+      }
     }
 
     console.log('E2E OK')
