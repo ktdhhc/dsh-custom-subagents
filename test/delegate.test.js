@@ -122,6 +122,9 @@ function makeCtx(options = {}) {
     llm,
     get(name) {
       if (name === 'subagentDefinitions') return catalog
+      if (name === 'tools') return ctx.tools
+      if (name === 'subagents') return subagents
+      if (name === 'llm') return llm
       return undefined
     },
     root: null,
@@ -134,6 +137,12 @@ function makeCtx(options = {}) {
     on(name, handler) {
       events.set(name, handler)
       return () => events.delete(name)
+    },
+    inject(_deps, callback) {
+      const result = callback(ctx)
+      const dispose = typeof result === 'function' ? result : () => {}
+      ctx.teardown = dispose
+      return { then(resolve) { resolve({}); return Promise.resolve({}) }, dispose }
     },
   }
   ctx.root = ctx

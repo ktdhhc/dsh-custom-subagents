@@ -11,6 +11,6 @@ export declare const Config: z<{
 export declare function buildToolDescription(
   catalogDefinitions: readonly import('./index.js').SubagentDefinition[],
   visibleToolNames: readonly string[],
-  options?: { toolName?: string; maxEntries?: number; maxTextBytes?: number },
+  options?: { toolName?: string; maxEntries?: number; maxTextBytes?: number; blockNestedDelegation?: boolean },
 ): string
-export declare function apply(ctx: Context, config?: { toolName?: string; maxDirectoryEntries?: number; maxDirectoryTextBytes?: number }): void
+export declare function apply(ctx: Context, config?: { toolName?: string; maxDirectoryEntries?: number; maxDirectoryTextBytes?: number }): import('@deepseek-ai/cordis').Fiber & PromiseLike<import('@deepseek-ai/cordis').Fiber>
