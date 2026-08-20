@@ -144,13 +144,17 @@ test('04-01: the Host mounts the Delegate and registers exactly one delegate_age
   assert.deepEqual(registered, ['delegate_agent'])
 })
 
-test('04-01: the Host path keeps the root-only rule for this ticket (depth > 0 gets no tool)', async () => {
+test('04-01: the Host path registers the tool for a root agent but not for a nested agent when the policy blocks nesting', async () => {
   const ctx = new Context()
   await ctx.plugin(() => {})
   installBaseServices(ctx)
-  ctx.provide('settings', makeSettings())
+  ctx.provide('settings', makeSettings({ definitions: [], blockNestedDelegation: true }))
 
   await ctx.plugin(hostPlugin)
+
+  const { agent, registered } = makeAgentContext(ctx, 'agent-root', 0)
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
 
   const { agent: child, registered: childRegistered } = makeAgentContext(ctx, 'agent-child', 1)
   ctx.emit('agent/created', { agent: child })

@@ -369,14 +369,24 @@ test('simultaneous root agents share the catalog without duplicate registrations
   assert.equal(first.scoped.disposed.length, 1)
 })
 
-test('child agents never receive delegate_agent now that recursion is retired', () => {
+test('nested delegation eligibility follows the unified policy (Spec 04-02)', () => {
   const catalog = makeCatalog([def({ id: 'def-create', tools: ['read'] })], { getFallback: () => def() })
   const { ctx, events } = makeCtx({ catalog })
   applyDelegate(ctx)
 
+  // Policy off (default): a depth-1 child below the hard limit is eligible
+  // and receives the tool — the Spec 04 intentional capability expansion.
   const child = makeAgent('child', ['subagent', 'subagent_fork', 'delegate_agent'], 1)
   events.get('agent/created')({ agent: child.agent })
-  assert.equal(child.scoped.registered.length, 0)
+  assert.equal(child.scoped.registered.length, 1)
+
+  // Policy on: the same child is not eligible and receives nothing.
+  const catalogBlocked = makeCatalog([def({ id: 'def-create', tools: ['read'] })], { getFallback: () => def(), blockNestedDelegation: true })
+  const { ctx: ctxBlocked, events: eventsBlocked } = makeCtx({ catalog: catalogBlocked })
+  applyDelegate(ctxBlocked)
+  const childBlocked = makeAgent('child-blocked', ['subagent', 'subagent_fork', 'delegate_agent'], 1)
+  eventsBlocked.get('agent/created')({ agent: childBlocked.agent })
+  assert.equal(childBlocked.scoped.registered.length, 0)
 })
 
 test('async model validation omits stale concrete models from the directory', async () => {
