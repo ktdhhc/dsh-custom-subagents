@@ -1,5 +1,5 @@
 import React from "react"
-import TYPERT_REMOTE from "./remote.js"
+import TYPERT_REMOTE from "../typert/remote.js"
 
 export const SETTINGS_NS = "custom-subagents"
 export const inject = ["slots", "settingsScope", "connection", "remote"]
@@ -803,6 +803,22 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
               catalogState.status = "idle";
             };
           });
+          // The mounting effect owns the `$mount` disposer: on page unload,
+          // HMR, or fiber restart it is called exactly once so the Remote
+          // namespace is released cleanly.
+          return () => {
+            if (catalogState.dispose) {
+              const d = catalogState.dispose;
+              catalogState.dispose = undefined;
+              try {
+                d();
+              } catch {
+                // Disposer failure during teardown is non-fatal.
+              }
+            }
+            catalogState.api = null;
+            catalogState.status = "idle";
+          };
         }, "dsh-custom-subagents: catalog remote mount");
       }
       const controller = createController(scope, connection.api, () => catalogState);

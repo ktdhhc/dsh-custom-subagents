@@ -6,6 +6,16 @@ import { createHash } from 'node:crypto'
 const ROOT = resolve(new URL('..', import.meta.url).pathname)
 const artifact = resolve(ROOT, 'lib/client.js')
 
+// Derive the published lib/typert.* artifacts from the authority so a source
+// change to the Typert contract is picked up by the staleness comparison.
+{
+  const derive = spawnSync(process.execPath, [resolve(ROOT, 'scripts/build-typert.js')], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  })
+  if (derive.status !== 0) process.exit(derive.status ?? 1)
+}
+
 // Rebuild the client bundle in place (same as `npm run build`), then compare
 // against the pre-build artifact. If the artifact changed, src/client is newer
 // than the committed bundle and CI/pack must fail: a source change must never

@@ -263,3 +263,85 @@ test('Spec03-02: Remote mount failure puts the Catalog into a failed state and r
   assert.equal(refused.error.code, 'catalog-failed')
   assert.equal(mutateCalls.some((call) => call.ops?.some((op) => op.path?.[0] === 'definitions')), false)
 })
+
+test('Spec03-03: mount disposer is called exactly once per mount and remount does not duplicate the namespace', async () => {
+  const { exports } = loadClientModule(reactMock())
+  const { api } = makeApi()
+  const scope = makeScope()
+  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+
+  let mountCalls = 0
+  let disposeCalls = 0
+  const mountDisposers = []
+  const service = {
+    async list() { return { ok: true, value: { definitions: [], revision: 0, recoveryNotice: null, blockNestedDelegation: false } } },
+    async replace(definitions, expectedRevision) { return { ok: true, value: { definitions, revision: 1 } } },
+  }
+
+  // The real client calls ctx.effect(async fn) where fn returns a disposer
+  // after its awaits settle. The harness defers the async fn and resolves its
+  // disposer once the promise settles.
+  const effectPromises = []
+  const ctx = {
+    get(name) {
+      if (name === 'connection') return { api }
+      if (name === 'remote') {
+        return {
+          async $mount() {
+            mountCalls += 1
+            const d = () => { disposeCalls += 1 }
+            mountDisposers.push(d)
+            return d
+          },
+          get subagentCatalog() { return service },
+        }
+      }
+      return undefined
+    },
+    settingsScope: scope,
+    slots,
+    inject(_deps, callback) {
+      const result = callback(ctx)
+      const cleanup = typeof result === 'function' ? result : () => {}
+      ctx.injectCleanup = cleanup
+      return { then(resolve) { resolve({}); return Promise.resolve({}) } }
+    },
+    effect(fn, label) {
+      // Cordis registers the disposer returned by an async effect after the
+      // promise settles. Only the catalog remote mount effect owns the $mount
+      // disposer; the controller-close effect must not overwrite it.
+      const promise = Promise.resolve(fn())
+      effectPromises.push(promise)
+      if (typeof label === 'string' && label.includes('catalog remote mount')) {
+        promise.then((cleanup) => {
+          if (typeof cleanup === 'function') ctx.mountCleanup = cleanup
+        })
+      }
+    },
+  }
+
+  const injected = applyClient(exports, ctx)
+  await Promise.all(effectPromises)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(mountCalls, 1)
+  assert.equal(injected.catalogState.status, 'ready')
+
+  // Unmount: the effect disposer must call the $mount disposer exactly once.
+  assert.equal(typeof ctx.mountCleanup, "function", "mount effect must expose a cleanup disposer")
+  ctx.mountCleanup()
+  assert.equal(disposeCalls, 1, 'mount disposer must be called exactly once on unmount')
+  assert.equal(injected.catalogState.api, null, 'catalog api must be cleared after unmount')
+
+  // Remount (HMR): a fresh apply calls $mount again and owns a fresh
+  // disposer; releasing the first mount's disposer does not release the new
+  // mount's, and a second unmount releases exactly once more.
+  ctx.mountCleanup = undefined
+  const before = mountCalls
+  const second = applyClient(exports, ctx)
+  await Promise.all(effectPromises.slice(before))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(mountCalls, before + 1, 'remount must call $mount again')
+  assert.equal(typeof ctx.mountCleanup, 'function', 'second mount must own a fresh disposer')
+  ctx.mountCleanup()
+  assert.equal(disposeCalls, 2, 'second mount disposer must be released exactly once on its own unmount')
+})

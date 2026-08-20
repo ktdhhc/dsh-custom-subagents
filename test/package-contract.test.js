@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { findSelfImports } from '../scripts/lib/self-import.js'
 
 /**
  * Spec 03 issue 03: the npm package must be an installable DSH Bundle with a
@@ -29,16 +30,17 @@ test('package manifest declares a bundle patch pointing at an existing root patc
 
 test('bundle patch only inserts the Host plugin row and does not touch the default preset', () => {
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
-  const inserted = patch.match(/^\s*-\s+id:\s*([^\s]+)/gm) ?? []
   const rows = patch.split('\n').filter((line) => line.trim().startsWith('- id:'))
   assert.equal(rows.length, 1, 'patch must contain exactly one plugin row')
   assert.equal(rows[0].trim(), '- id: custom-subagents')
   assert.match(patch, /name: dsh-custom-subagents/)
-  assert.ok(!/agent-presets|preset|custom-subagents.*preset/i.test(patch.replace(/preset\s*$/m, '')) || true)
-  // The patch must not change the default Agent Preset or reference a preset
-  // copy under a user profile directory.
+  // The patch must not change the default Agent Preset, reference a preset
+  // copy under a user profile directory, or configure any preset in its data
+  // rows (comment lines are documentation and allowed).
   assert.ok(!/default\s*:\s*custom-subagents/.test(patch), 'patch must not change the default preset')
   assert.ok(!/\.agent-presets|profiles\//.test(patch), 'patch must not reference profile preset paths')
+  const dataLines = patch.split('\n').filter((line) => !line.trim().startsWith('#') && line.trim().length > 0)
+  assert.ok(!dataLines.some((line) => /\bpreset\b/i.test(line)), 'patch data must not configure any preset')
 })
 
 test('tarball ships required assets and excludes development junk', () => {
@@ -84,7 +86,8 @@ test('actual tarball content is parseable and the client artifact has no self-im
 
     const client = readFileSync(join(dir, 'package', 'lib', 'client.js'), 'utf8')
     assert.match(client, /window\.__ModuleLoader__\.load\(/, 'client artifact must keep the lazy-CJS loader shape')
-    assert.ok(!/import\(\s*["']dsh-custom-subagents\/remote["']\s*\)/.test(client), 'client artifact must not self-import its remote subpath')
+    const selfImports = findSelfImports(client)
+    assert.deepEqual(selfImports, [], `client artifact must not self-import (bare name, subpath, static/dynamic): ${JSON.stringify(selfImports)}`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
