@@ -224,3 +224,42 @@ test('P1-2: blockNestedDelegation policy still writes through generic settings.m
   assert.ok(result.result.ok)
   assert.ok(mutateCalls.some((call) => call.ops?.some((op) => op.path?.[0] === 'blockNestedDelegation')))
 })
+
+test('Spec03-02: Remote mount failure puts the Catalog into a failed state and refuses CRUD without a definitions fallback', async () => {
+  const { exports } = loadClientModule(reactMock())
+  const { api, mutateCalls } = makeApi(() => ({ result: { ok: true } }))
+  const scope = makeScope()
+  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const mountError = new Error('remote mount rejected in test')
+  const ctx = {
+    get(name) {
+      if (name === 'connection') return { api }
+      if (name === 'remote') return { $mount: async () => { throw mountError } }
+      return undefined
+    },
+    settingsScope: scope,
+    slots,
+    effect(fn) {
+      // Run the async mount effect so the failure actually happens and the
+      // catalog state transitions to failed.
+      const result = fn()
+      if (result && typeof result.then === 'function') {
+        ctx.pendingMount = result
+      }
+    },
+  }
+
+  const injected = applyClient(exports, ctx)
+  // Let the rejected mount settle.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(injected.catalogState.status, 'failed')
+  assert.equal(injected.catalog, null)
+
+  // CRUD through the controller is refused with catalog-failed and no
+  // definitions mutation is issued.
+  const candidate = [{ id: 'd1', name: 'A', description: 'a', systemPrompt: 's', model: { kind: 'parent' }, context: 'fresh', tools: [], modes: ['standard'], inheritTools: true, enabled: true }]
+  const refused = await injected.controller.replaceCatalog(candidate, 0)
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error.code, 'catalog-failed')
+  assert.equal(mutateCalls.some((call) => call.ops?.some((op) => op.path?.[0] === 'definitions')), false)
+})

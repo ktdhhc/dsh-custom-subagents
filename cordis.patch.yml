@@ -1,0 +1,8 @@
+# dsh-custom-subagents bundle patch.
+# Inserts the Host plugin row only; it does not change the default Agent
+# Preset and does not reference any user-directory preset copy. The Host
+# plugin provides the Definition Catalog, Typert Host service, Settings
+# section, Delegate, and the nested-delegation policy.
+- insert:
+    - id: custom-subagents
+      name: dsh-custom-subagents

@@ -6,7 +6,7 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] 所有 `@deepseek-ai/dsh-*` Host 依赖和客户端 peer 依赖统一为 `^0.1.0-rc.8`
 - [ ] lockfile 中本插件直接依赖链不再解析 rc.7

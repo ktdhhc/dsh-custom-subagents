@@ -139,38 +139,80 @@ async function main() {
       throw new Error('agent control should not be offered per definition in the editor')
     }
     // Modes are independent from tool inheritance: select PTC while inheritance
-    // is still on (default) and confirm it persists.
+    // is still on (default) and confirm it persists. With the client bundle
+    // statically inlining the Catalog Remote (Spec 03), saving goes through the
+    // Catalog seam and the definition appears in the list.
     await page.getByText('PTC 模式', { exact: true }).click()
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForTimeout(1200)
-    // P1-2: definition CRUD must go through the Catalog seam only. Until the
-    // client statically bundles the Catalog Remote (Spec 03), the Remote is
-    // not mounted in the browser, so saving must be refused with an actionable
-    // error instead of silently falling back to a generic settings write.
-    const bodyText = await page.locator('body').innerText()
-    if (!bodyText.includes('子 Agent 目录不可用，无法保存更改。请刷新后重试。')) {
-      throw new Error('save without a Catalog Remote was not refused with an actionable error')
-    }
-    if (bodyText.includes('UI Smoke Tester')) {
-      throw new Error('refused save must not appear in the list view')
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
+      throw new Error('saved specialist did not appear in the list view')
     }
 
-    // The refused save must not have leaked into the persisted settings via a
-    // generic definitions mutation: the Catalog seam was bypassed, so the
-    // definitions collection stays empty.
-    const settings = await apiCall(base, 'settings.describe', {})
-    const ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
-    const definitions = ns?.value?.definitions ?? []
-    if (definitions.some((entry) => entry.name === 'UI Smoke Tester')) {
-      throw new Error('refused save leaked into persisted definitions')
+    let settings = await apiCall(base, 'settings.describe', {})
+    let ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    let saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (!saved
+      || saved.inheritTools !== true
+      || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
+      throw new Error(`mode/inherit independence was not persisted: ${JSON.stringify(saved)}`)
+    }
+
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.getByText('自定义可用工具', { exact: true }).click()
+    if (!(await page.locator('body').innerText()).includes('skill')) {
+      throw new Error('skill tool token should be offered when custom tools are selected')
+    }
+    await page.getByText('read', { exact: true }).click()
+    await page.getByText('web_search', { exact: true }).click()
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1200)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
+      throw new Error('saved specialist did not appear in the list view')
+    }
+
+    settings = await apiCall(base, 'settings.describe', {})
+    ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (!saved
+      || JSON.stringify(saved.tools) !== JSON.stringify(['read', 'web_search'])
+      || saved.inheritTools !== false
+      || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
+      throw new Error(`settings write did not persist the expected definition: ${JSON.stringify(saved)}`)
+    }
+
+    await page.getByRole('button', { name: '复制', exact: true }).click()
+    await page.waitForTimeout(300)
+    if (await page.locator('#subagent-name').inputValue() !== 'UI Smoke Tester 副本') {
+      throw new Error('Duplicate did not propose a non-conflicting copy name')
+    }
+    await page.locator('button').filter({ hasText: '取消' }).last().click()
+    await page.waitForTimeout(500)
+
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.locator('#subagent-name').fill('UI Smoke Tester Renamed')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1000)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester Renamed')) {
+      throw new Error('edited name did not appear in the list view')
+    }
+
+    await page.getByRole('button', { name: '删除', exact: true }).click()
+    await page.waitForTimeout(300)
+    await page.getByRole('button', { name: '删除', exact: true }).last().click()
+    await page.waitForTimeout(1000)
+    if (!(await page.locator('body').innerText()).includes('还没有已保存的专业子 Agent')) {
+      throw new Error('delete did not return the catalog to the empty list state')
     }
     if (pageErrors.length > 0) throw new Error(`browser page errors: ${pageErrors.join('; ')}`)
 
     console.log('UI E2E OK')
     console.log(JSON.stringify({
-      catalogRemoteMounted: false,
-      refusedSaveWithoutRemote: true,
-      definitionsCollectionUntouched: true,
+      catalogRemoteMounted: true,
+      created: true,
+      duplicateCancelPreservedCatalog: true,
+      renamed: 'UI Smoke Tester Renamed',
+      deleted: true,
     }, null, 2))
   } finally {
     if (browser) await browser.close().catch(() => {})

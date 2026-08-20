@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 — 建立正式客户端构建并静态组合 Remote；`.scratch/host-delegation-and-unified-nesting-policy/issues/05-remove-dedicated-preset-runtime-dependency.md` — 移除专用 Preset 正常运行依赖。
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] package metadata 声明 `dsh.bundle.patch` 指向根 `cordis.patch.yml`
 - [ ] patch 只插入稳定 id 的 Host 插件行，name 使用安装后的包名

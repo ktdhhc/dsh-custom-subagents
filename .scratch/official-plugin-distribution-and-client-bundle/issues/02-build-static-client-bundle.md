@@ -6,7 +6,7 @@
 
 **Blocked by:** 01 — 升级并验证 DSH rc.8 基线；`.scratch/review-followups/issues/02-route-definition-crud-through-catalog-only.md` — 定义 CRUD 只能经过 Definition Catalog。
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] 建立客户端源码入口，生成 `exports["./client"]` 指向的 lazy-CJS bundle与 source map
 - [ ] 使用 tsdown，并把 React/DSH 客户端包声明为模块图 external

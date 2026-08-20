@@ -6,7 +6,7 @@
 
 **Blocked by:** 02 — 建立正式客户端构建并静态组合 Remote；03 — 建立官方 Bundle manifest 与公开包契约。
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] 从干净源码重建客户端后，产物差异会使陈旧检查失败
 - [ ] 静态检查拒绝客户端 bundle 中的本包裸名或子路径 self-import
