@@ -14,9 +14,9 @@ DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition
 
 | 平面 | 模块 | 说明 |
 | --- | --- | --- |
-| Host | `lib/index.js` | 注册 `custom-subagents` settings namespace，提供共享 Definition Catalog（schema 校验、唯一名称、乐观并发） |
+| Host | `lib/index.js` | 注册 `custom-subagents` settings namespace，提供共享 Definition Catalog（schema 校验、唯一名称、乐观并发），并挂载 Typert Gateway 与 Delegate |
 | Host/Client | `lib/client.js` | Settings → 子 Agent 列表和编辑器（中文 UI），通过 `ctx.settingsScope` 读写定义 |
-| Agent Preset | `lib/delegate.js` | 为每个 Agent 注册一个 `delegate_agent` 工具，目录按当前会话可见工具过滤 |
+| Host | `lib/delegate.js` | 由 Host 主插件挂载，观察所有已发布 Agent，为每个合格 Agent 注册作用域 `delegate_agent` 工具，目录按当前会话可见工具过滤 |
 | 纯领域层 | `lib/domain.js` | 定义 schema、工具令牌映射、模式校验、委派快照、目录截断等可单测逻辑 |
 | 模式 Provider | `lib/mode-provider.js` | 需要显式挂载所选模式时（关闭工具继承，或开启继承但选择非标准模式），按模式挂载 standard/code/cordis 的 in-process 子 Agent |
 
@@ -34,7 +34,7 @@ DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition
 
 ```
 lib/                  插件实现
-config/agent-presets/custom-subagents/   Agent Preset 组合（标准模式 + delegate_agent 行）
+config/agent-presets/custom-subagents/   Agent Preset 组合（标准编码 Agent，不含 delegate 行；delegate 由 Host 挂载）
 test/                 单元测试（catalog/resolver/delegate/client）
 scripts/mock-llm-server.mjs              端到端用 OpenAI 兼容 mock LLM
 scripts/e2e-smoke.mjs                    自动端到端冒烟测试
@@ -63,8 +63,8 @@ PLAYWRIGHT_BROWSERS_PATH=$PWD/.pw-browsers npx playwright install chromium
 
 本项目自带的 `.dsh-home` 已经是一个可写的最小 profile，包含：
 
-- `profiles/web/cordis.patch.yml`：插入 `dsh-custom-subagents` 行，并把默认 preset 切到 `custom-subagents`
-- `.agent-presets/custom-subagents`：标准编码 preset + Agent-plane `delegate_agent` 行
+- `profiles/web/cordis.patch.yml`：插入 `dsh-custom-subagents` Host 行，并把默认 preset 切到 `custom-subagents`
+- `.agent-presets/custom-subagents`：标准编码 preset（`delegate_agent` 由 Host 插件统一挂载，不需要 preset 行）
 - `settings.yaml`：`custom-subagents` namespace
 
 启动：
@@ -81,20 +81,19 @@ npm run web -- --port 3081
 
 1. 让 profile 能解析本包，例如在 `$DSH_HOME/profiles/web/node_modules/` 下建立
    `dsh-custom-subagents -> /path/to/dsh-subagents` 软链接。
-2. 在 profile 的 `cordis.patch.yml` 中追加：
+2. 在 profile 的 `cordis.patch.yml` 中追加 Host 行：
 
    ```yaml
    - insert:
        - id: custom-subagents
          name: dsh-custom-subagents
-   - id: agent-presets
-     config:
-       default: custom-subagents
    ```
 
-3. 把 `config/agent-presets/custom-subagents` 复制到
-   `$DSH_HOME/.agent-presets/custom-subagents`。
-4. 重启 `dsh web`。
+   根 Agent 即自动获得 `delegate_agent`，无需复制或切换 Agent Preset。
+3. 重启 `dsh web`。
+
+> 说明：`config/agent-presets/custom-subagents` 只是开发期使用的标准编码
+> preset 变体（含子 Agent 相关配置）；正常运行不再依赖它，正式分发会移除该资产。
 
 ## 工具令牌
 

@@ -1,0 +1,236 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Context } from '@deepseek-ai/cordis'
+import { apply as applyHost, Config as HostConfig, name as hostName } from '../lib/index.js'
+import { apply as applyDelegate, Config as DelegateConfig, name as delegateName } from '../lib/delegate.js'
+import SubagentCatalogGateway from '../lib/catalog-gateway.js'
+
+/**
+ * Spec 04-01 seam: the Host plugin mounts the Delegate.
+ *
+ * The official bundle patch activates only the Host row, so the per-agent
+ * `delegate_agent` must come from the Host mounting the Delegate plugin —
+ * not from a dedicated Agent Preset row. These tests run the real Cordis root
+ * context and mount the REAL Host `apply` (Catalog provision, Typert Gateway,
+ * Delegate mount) with fake DSH services and fake agent tool scopes, then
+ * drive `agent/created` / `agent/disposed` on the root and observe the
+ * scoped registrations.
+ */
+
+function definition() {
+  return {
+    id: 'def-1',
+    name: 'Researcher',
+    description: 'Finds and summarizes facts.',
+    systemPrompt: 'You are a researcher.',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    tools: ['read', 'web_search'],
+    modes: ['standard'],
+    inheritTools: true,
+    enabled: true,
+  }
+}
+
+function makeSettings(initial = { definitions: [], blockNestedDelegation: false }) {
+  let current = { schemaVersion: 1, ...initial }
+  let revision = 0
+  let watcher
+  const registrations = []
+  const settings = {
+    register(ns, schema, options) {
+      let value = current
+      try {
+        value = schema(current)
+        options?.validate?.(value)
+      } catch {
+        value = { schemaVersion: 1, definitions: [], blockNestedDelegation: false }
+      }
+      const scope = {
+        get: () => value,
+        watch(fn) {
+          watcher = fn
+          return () => { watcher = undefined }
+        },
+        commit(next) {
+          current = next
+          value = schema(next)
+          options?.validate?.(value)
+          watcher?.(value)
+        },
+        update: async () => {},
+        replace: async () => {},
+      }
+      registrations.push({ ns, schema, options, scope })
+      return scope
+    },
+    async update(ns, patch, expectedRevision) {
+      current = registrations[0].schema({ ...current, ...patch })
+      revision += 1
+      registrations[0].scope.commit(current)
+    },
+    revision: () => revision,
+    describe() {
+      return [{ ns: registrations[0]?.ns ?? 'custom-subagents', revision, value: current }]
+    },
+    get() {},
+  }
+  return settings
+}
+
+function installBaseServices(ctx) {
+  ctx.provide('tools', {
+    guard() { return () => {} },
+    restrict() { return () => {} },
+    schemas() { return [] },
+  })
+  ctx.provide('subagents', {
+    registerProvider() { return () => {} },
+    getProvider() {},
+    start() { throw new Error('not used in host lifecycle tests') },
+    startContinuable() { throw new Error('not used in host lifecycle tests') },
+  })
+  ctx.provide('llm', {
+    async resolveModelInfo() { return {} },
+  })
+}
+
+function makeAgentContext(rootCtx, id, depth = 0) {
+  const registered = []
+  const agentCtx = rootCtx.isolate('tools')
+  agentCtx.visible = ['read', 'web_search']
+  agentCtx.provide('tools', {
+    register(def) {
+      registered.push(def.name)
+      let done = false
+      return () => {
+        if (!done) {
+          const index = registered.indexOf(def.name)
+          if (index >= 0) registered.splice(index, 1)
+        }
+        done = true
+      }
+    },
+    restrict() { return () => {} },
+    schemas(scope) {
+      return (scope?.visible ?? agentCtx.visible).map((name) => ({ name, description: name, parameters: {} }))
+    },
+  })
+  const agent = {
+    id,
+    options: { provider: 'deepseek-official', model: 'deepseek-v4-pro', subagentDepth: depth },
+    session: { header: { id, delegationDepth: depth } },
+    ctx: agentCtx,
+  }
+  return { agent, registered }
+}
+
+const hostPlugin = { name: hostName, apply: applyHost, Config: HostConfig }
+
+test('04-01: the Host mounts the Delegate and registers exactly one delegate_agent for a root agent', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  await ctx.plugin(hostPlugin)
+
+  const { agent, registered } = makeAgentContext(ctx, 'agent-1')
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
+
+  // A second creation event for the same agent must not duplicate the tool.
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
+})
+
+test('04-01: the Host path keeps the root-only rule for this ticket (depth > 0 gets no tool)', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  await ctx.plugin(hostPlugin)
+
+  const { agent: child, registered: childRegistered } = makeAgentContext(ctx, 'agent-child', 1)
+  ctx.emit('agent/created', { agent: child })
+  assert.deepEqual(childRegistered, [])
+})
+
+test('04-01: the Host waits for the tool/subagent/LLM registries before the Delegate activates', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  ctx.provide('settings', makeSettings())
+
+  // Mount the Host without tools/subagents/llm: the Catalog and Gateway are
+  // active, but the Delegate part of the Host pends until the registries are
+  // provided. Awaiting here would block until they arrive.
+  const fiber = ctx.plugin(hostPlugin)
+  assert.ok(fiber)
+
+  // No registries yet: an agent created now must not get the tool.
+  const { agent, registered } = makeAgentContext(ctx, 'agent-1')
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, [])
+
+  installBaseServices(ctx)
+  await fiber
+  await Promise.resolve()
+
+  const { agent: agent2, registered: registered2 } = makeAgentContext(ctx, 'agent-2')
+  ctx.emit('agent/created', { agent: agent2 })
+  assert.deepEqual(registered2, ['delegate_agent'])
+})
+
+test('04-01: disposing an agent removes its scoped registration and a fresh agent registers again', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  await ctx.plugin(hostPlugin)
+
+  const { agent, registered } = makeAgentContext(ctx, 'agent-1')
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
+
+  ctx.emit('agent/disposed', { agent })
+  assert.deepEqual(registered, [])
+
+  const { agent: agent2, registered: registered2 } = makeAgentContext(ctx, 'agent-2')
+  ctx.emit('agent/created', { agent: agent2 })
+  assert.deepEqual(registered2, ['delegate_agent'])
+})
+
+test('04-01: unloading the Host cleans every scoped registration and a remount registers without duplicates', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  const hostCtx = ctx.isolate('custom-subagents-host')
+  const hostFiber = await hostCtx.plugin(hostPlugin)
+
+  const { agent, registered } = makeAgentContext(ctx, 'agent-1')
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
+
+  // Host teardown must dispose every agent registration even without an
+  // agent/disposed event. `registry.delete` is Cordis' per-plugin unload API:
+  // it disposes every fiber of the Host, the Typert Gateway and the Delegate
+  // runtime, running the Delegate's inject disposer and all agent disposers.
+  hostCtx.registry.delete(hostPlugin)
+  hostCtx.registry.delete(SubagentCatalogGateway)
+  hostCtx.registry.delete({ name: delegateName, apply: applyDelegate, Config: DelegateConfig })
+  // Fiber teardown runs through Cordis' async inertia chain; give it a tick.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(registered, [])
+
+  // Remount on a fresh context: no duplicate providers, listeners or tools.
+  const hostCtx2 = ctx.isolate('custom-subagents-host-2')
+  await hostCtx2.plugin(hostPlugin)
+
+  const { agent: agent2, registered: registered2 } = makeAgentContext(ctx, 'agent-2')
+  ctx.emit('agent/created', { agent: agent2 })
+  assert.deepEqual(registered2, ['delegate_agent'])
+})

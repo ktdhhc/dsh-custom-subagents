@@ -197,16 +197,6 @@
         toolName: subagent_fork
         backgroundMode: continuable
 
-    # One model-facing tool for the shared Host-plane custom Subagent Definition
-    # Catalog. Definitions, persistence, and validation live in the host row;
-    # this row contributes only the per-agent delegate_agent tool.
-    - id: custom-subagents-delegate
-      name: 'dsh-custom-subagents/delegate'
-      config:
-        toolName: delegate_agent
-        maxDirectoryEntries: 20
-        maxDirectoryTextBytes: 6000
-
     # Production dsh does not install these optional providers. An opting-in
     # Profile mounts each provider once on the host plane; copy this preset,
     # then remove `disabled` from the matching tool row.
