@@ -407,6 +407,70 @@ test('async model validation omits stale concrete models from the directory', as
   assert.equal(scoped.registered[1].parameters.properties.definition_id.enum, undefined)
 })
 
+test('04-03: the unified guard denies all three creation tools with distinct reasons (Spec 04-03)', () => {
+  const catalog = makeCatalog([], { blockNestedDelegation: true })
+  const { ctx, guards } = makeCtx({ catalog })
+  applyDelegate(ctx)
+  assert.equal(guards.length, 1)
+  const guard = guards[0]
+
+  const root = makeAgent('root', FULL_VISIBLE, 0)
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+  const deep = makeAgent('deep', FULL_VISIBLE, 3)
+
+  for (const name of ['delegate_agent', 'subagent', 'subagent_fork']) {
+    assert.equal(guard({ agent: root.agent, name }), undefined, `root may use ${name}`)
+    assert.match(guard({ agent: child.agent, name }), /disabled in Settings/, `policy denial for ${name}`)
+  }
+  // Control tools always pass the guard.
+  for (const name of ['list_agents', 'send_message', 'interrupt_agent']) {
+    assert.equal(guard({ agent: child.agent, name }), undefined, `control tool ${name} passes`)
+  }
+  // The hard depth limit denies even with the policy off, and the reason is distinct.
+  const catalogOff = makeCatalog([])
+  const { ctx: ctxOff, guards: guardsOff } = makeCtx({ catalog: catalogOff })
+  applyDelegate(ctxOff)
+  const guardOff = guardsOff[0]
+  assert.match(guardOff({ agent: deep.agent, name: 'subagent' }), /hard depth limit/, 'depth limit reason')
+  assert.equal(guardOff({ agent: root.agent, name: 'delegate_agent' }), undefined)
+  assert.equal(guardOff({ agent: makeAgent('mid', FULL_VISIBLE, 2).agent, name: 'delegate_agent' }), undefined, 'policy-off depth 2 may create')
+})
+
+test('04-03: a configured tool name joins the guarded creation set', () => {
+  const catalog = makeCatalog([], { blockNestedDelegation: true })
+  const { ctx, guards } = makeCtx({ catalog })
+  applyDelegate(ctx, { toolName: 'delegate_v2' })
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+  assert.match(guards[0]({ agent: child.agent, name: 'delegate_v2' }), /disabled in Settings/)
+  assert.equal(guards[0]({ agent: child.agent, name: 'delegate_agent' }), undefined, 'the retired default name is not guarded')
+})
+
+test('04-03: ineligible agents get a deny restriction for native creation tools only, intersected with visible tools', () => {
+  const catalog = makeCatalog([], { blockNestedDelegation: true })
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const child = makeAgent('child', ['read', 'subagent'], 1)
+  events.get('agent/created')({ agent: child.agent })
+  assert.deepEqual(child.scoped.restrictions, [{ deny: ['subagent'] }], 'deny is the intersection with visible tools')
+  assert.deepEqual(child.scoped.registered, [], 'delegate_agent visibility is registration-based, never a deny')
+
+  const deep = makeAgent('deep', ['subagent', 'subagent_fork', 'list_agents', 'delegate_agent'], 3)
+  events.get('agent/created')({ agent: deep.agent })
+  assert.deepEqual(deep.scoped.restrictions, [{ deny: ['subagent', 'subagent_fork'] }], 'control tools and delegate_agent never enter the deny')
+  assert.deepEqual(deep.scoped.registered, [], 'depth 3 has no registration even with the policy off')
+})
+
+test('04-03: the depth-limit restriction applies with the policy off at depth 3', () => {
+  const catalog = makeCatalog([])
+  const { ctx, events } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const deep = makeAgent('deep', ['subagent', 'subagent_fork'], 3)
+  events.get('agent/created')({ agent: deep.agent })
+  assert.deepEqual(deep.scoped.restrictions, [{ deny: ['subagent', 'subagent_fork'] }])
+})
+
 test('catalog updates re-register the tool for already live agents', () => {
   const first = def()
   let current = [first]
