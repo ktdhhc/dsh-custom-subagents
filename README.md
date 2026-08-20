@@ -34,7 +34,6 @@ DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition
 
 ```
 lib/                  插件实现
-config/agent-presets/custom-subagents/   Agent Preset 组合（标准编码 Agent，不含 delegate 行；delegate 由 Host 挂载）
 test/                 单元测试（catalog/resolver/delegate/client）
 scripts/mock-llm-server.mjs              端到端用 OpenAI 兼容 mock LLM
 scripts/e2e-smoke.mjs                    自动端到端冒烟测试
@@ -63,8 +62,7 @@ PLAYWRIGHT_BROWSERS_PATH=$PWD/.pw-browsers npx playwright install chromium
 
 本项目自带的 `.dsh-home` 已经是一个可写的最小 profile，包含：
 
-- `profiles/web/cordis.patch.yml`：插入 `dsh-custom-subagents` Host 行，并把默认 preset 切到 `custom-subagents`
-- `.agent-presets/custom-subagents`：标准编码 preset（`delegate_agent` 由 Host 插件统一挂载，不需要 preset 行）
+- `profiles/web/cordis.patch.yml`：插入 `dsh-custom-subagents` Host 行
 - `settings.yaml`：`custom-subagents` namespace
 
 启动：
@@ -92,8 +90,8 @@ npm run web -- --port 3081
    根 Agent 即自动获得 `delegate_agent`，无需复制或切换 Agent Preset。
 3. 重启 `dsh web`。
 
-> 说明：`config/agent-presets/custom-subagents` 只是开发期使用的标准编码
-> preset 变体（含子 Agent 相关配置）；正常运行不再依赖它，正式分发会移除该资产。
+> 说明：插件不再附带专用 Agent Preset；`delegate_agent` 完全由 Host 行提供，
+> 非标准「可用模式」由插件内部按需挂载官方 `standard` / `code` / `cordis` preset。
 
 ## 工具令牌
 
@@ -110,9 +108,9 @@ npm run web -- --port 3081
 | `web_search` | `web_search` |
 | `skill` | `skill` |
 
-定义不存储、也不授予子 Agent 创建与控制工具（`subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent`）。专业子 Agent 永不获得 `delegate_agent`。旧能力 `create_subagents` 与已退役令牌 `agent_control` 在加载时丢弃。
+定义不存储、也不授予子 Agent 创建与控制工具（`subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent`）。旧能力 `create_subagents` 与已退役令牌 `agent_control` 在加载时丢弃。
 
-是否允许子 Agent 再创建子 Agent，由 Settings → 子 Agent 列表页的「禁止嵌套委派」统一控制（默认关闭）。开启后，深度大于 0 的子 Agent 看不到也无法调用 `subagent` / `subagent_fork`；根 Agent 不受影响。
+三种创建工具（`delegate_agent`、`subagent`、`subagent_fork`）由同一资格规则治理：根 Agent（深度 0）始终可以创建；否则只有在「禁止嵌套委派」关闭且未达到硬深度上限时才可以。Settings → 子 Agent 列表页的「禁止嵌套委派」是唯一开关（默认关闭，持久化、即时热更新）。禁止嵌套时子 Agent 看不到三种创建工具；达到硬深度上限时无论开关如何都不可创建；`list_agents` / `send_message` / `interrupt_agent` 控制工具始终不受拦截。执行时还有单调守卫兜底，拒绝原因区分策略与深度上限。
 
 固定后端递归深度上限：`HARD_MAX_DEPTH = 3`。
 

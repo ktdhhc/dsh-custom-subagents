@@ -55,10 +55,13 @@ test('tarball ships required assets and excludes development junk', () => {
   for (const asset of required) {
     assert.ok(files.includes(asset), `tarball must include ${asset}`)
   }
-  const forbidden = ['.dsh-home', 'sessions', '.scratch', '.pw-browsers', '.chrome-libs', '.npm-cache', 'node_modules']
+  const forbidden = ['.dsh-home', 'sessions', '.scratch', '.pw-browsers', '.chrome-libs', '.npm-cache', 'node_modules', 'config']
   for (const junk of forbidden) {
     assert.ok(!files.some((file) => file.startsWith(junk) || file.includes(`/${junk}/`)), `tarball must exclude ${junk}`)
   }
+  // Spec 04-05: the dedicated Agent Preset is no longer a runtime asset and
+  // must not ship in the published package.
+  assert.ok(!files.some((file) => /agent-presets|preset\.yml|agent\.cordis\.yml/.test(file)), 'tarball must not ship the dedicated Agent Preset')
 })
 
 test('every declared export resolves from the package root', () => {

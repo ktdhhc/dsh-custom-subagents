@@ -1,3 +1,0 @@
-name: Custom Subagents
-description: 标准编码 Agent + 可复用的自定义子 Agent 定义目录与 delegate_agent 委派工具。
-order: 1

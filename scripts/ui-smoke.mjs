@@ -86,9 +86,7 @@ async function main() {
 
   const home = mkdtempSync(join(tmpdir(), 'dsh-subagents-ui-'))
   const profileDir = join(home, 'profiles/web')
-  const presetDir = join(home, '.agent-presets/custom-subagents')
   mkdirSync(profileDir, { recursive: true })
-  mkdirSync(presetDir, { recursive: true })
   writeFileSync(join(profileDir, 'package.json'), JSON.stringify({
     name: 'dsh-profile-web',
     private: true,
@@ -96,10 +94,9 @@ async function main() {
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
   }, null, 2))
   writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
-  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n- id: agent-presets\n  config:\n    default: custom-subagents\n`)
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n`)
   mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
   symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), 'dir')
-  cpSync(join(ROOT, 'config/agent-presets/custom-subagents'), presetDir, { recursive: true })
   writeFileSync(join(home, 'settings.yaml'), JSON.stringify({ 'custom-subagents': { definitions: [] } }, null, 2))
 
   const webPort = await freePort()

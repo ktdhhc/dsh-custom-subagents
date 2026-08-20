@@ -69,10 +69,8 @@ async function readJson(url) {
 async function main() {
   const home = mkdtempSync(join(tmpdir(), 'dsh-subagents-e2e-'))
   const profileDir = join(home, 'profiles/web')
-  const presetDir = join(home, '.agent-presets/custom-subagents')
   const logs = join(home, 'logs')
   mkdirSync(profileDir, { recursive: true })
-  mkdirSync(presetDir, { recursive: true })
   mkdirSync(logs, { recursive: true })
   const mockPort = await freePort()
   const webPort = await freePort()
@@ -84,11 +82,10 @@ async function main() {
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
   }, null, 2))
   writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
-  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n- id: agent-presets\n  config:\n    default: custom-subagents\n`)
+  writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n`)
   mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
   symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), 'dir')
 
-  cpSync(join(ROOT, 'config/agent-presets/custom-subagents'), presetDir, { recursive: true })
   writeFileSync(join(home, 'settings.yaml'), JSON.stringify({
     'custom-subagents': {
       definitions: [{
@@ -157,7 +154,11 @@ async function main() {
 
   try {
     const created = await apiCall(base, 'session.create', { cwd: ROOT })
-    if (created.agentPreset !== 'custom-subagents') throw new Error(`unexpected preset ${created.agentPreset}`)
+    // The session runs under DSH's own default preset: no dedicated
+    // preset is copied or selected. The mock LLM only calls delegate_agent
+    // when it sees the tool, so the rest of this smoke proves the Host row
+    // alone delivers the tool to the root agent.
+    if (typeof created.agentPreset !== 'string' || created.agentPreset.length === 0) throw new Error(`session created without a preset: ${JSON.stringify(created)}`)
     await apiCall(base, 'session.prompt', {
       sessionId: created.sessionId,
       mode: 'queue',
@@ -192,7 +193,9 @@ async function main() {
     if (!rootRequest) throw new Error('root request never saw delegate_agent')
     if (!childRequest) throw new Error('child specialist never ran')
     const childTools = [...childRequest.toolNames].sort()
-    const expected = ['glob', 'grep', 'read'].sort()
+    // Spec 04: with the nesting policy off (default), a depth-1 child is
+    // eligible for delegate_agent in addition to its definition tokens.
+    const expected = ['delegate_agent', 'glob', 'grep', 'read'].sort()
     if (JSON.stringify(childTools) !== JSON.stringify(expected)) {
       throw new Error(`restrictive child tools mismatch: ${JSON.stringify(childRequest.toolNames)}`)
     }
@@ -244,11 +247,11 @@ async function main() {
     const skillsChild = state2.requests.find((request) => request.childKind === 'skill-specialist')
     if (!skillsRoot) throw new Error('second root request did not call delegate_agent')
     if (!skillsChild) throw new Error('skill specialist child never ran')
-    if (JSON.stringify([...skillsChild.toolNames].sort()) !== JSON.stringify(['skill'])) {
+    if (JSON.stringify([...skillsChild.toolNames].sort()) !== JSON.stringify(['delegate_agent', 'skill'])) {
       throw new Error(`skill child tools mismatch: ${JSON.stringify(skillsChild.toolNames)}`)
     }
-    if (skillsChild.toolNames.includes('delegate_agent') || skillsChild.toolNames.includes('subagent')) {
-      throw new Error(`skill child received delegation tools: ${JSON.stringify(skillsChild.toolNames)}`)
+    if (skillsChild.toolNames.includes('subagent') || skillsChild.toolNames.includes('subagent_fork')) {
+      throw new Error(`skill child received native creation tools: ${JSON.stringify(skillsChild.toolNames)}`)
     }
 
     // Third scenario: a foreground delegation can run in an explicitly enabled
@@ -350,8 +353,12 @@ async function main() {
     if (!inheritedModeChild.toolNames.includes('run_code')) {
       throw new Error(`inherited code-mode child did not receive run_code: ${JSON.stringify(inheritedModeChild.toolNames)}`)
     }
+    // Code presentation collapses the model-facing schema to the run_code
+    // transport (rc.8 wireSchemas), so even though the child is eligible and
+    // registered for delegate_agent, the presentation hides it here — this is
+    // DSH's mode semantics, not the nesting policy.
     if (inheritedModeChild.toolNames.includes('delegate_agent')) {
-      throw new Error(`inherited-mode child received delegate_agent: ${JSON.stringify(inheritedModeChild.toolNames)}`)
+      throw new Error(`inherited-mode child received delegate_agent despite the code collapse: ${JSON.stringify(inheritedModeChild.toolNames)}`)
     }
     for (const forbidden of ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent']) {
       if (inheritedModeChild.toolNames.includes(forbidden)) {
@@ -395,10 +402,10 @@ async function main() {
     const state5 = await readJson(`http://127.0.0.1:${mockPort}/state`)
     const recursiveChild = state5.requests.find((request) => request.childKind === 'recursive-specialist')
     if (!recursiveChild) throw new Error('recursive specialist child never ran')
-    if (JSON.stringify([...recursiveChild.toolNames].sort()) !== JSON.stringify(['read'])) {
+    if (JSON.stringify([...recursiveChild.toolNames].sort()) !== JSON.stringify(['delegate_agent', 'read'])) {
       throw new Error(`recursive child tools mismatch: ${JSON.stringify(recursiveChild.toolNames)}`)
     }
-    for (const forbidden of ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent', 'delegate_agent']) {
+    for (const forbidden of ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent']) {
       if (recursiveChild.toolNames.includes(forbidden)) {
         throw new Error(`recursive child received agent control tool ${forbidden}: ${JSON.stringify(recursiveChild.toolNames)}`)
       }
