@@ -6,12 +6,12 @@
 
 **Blocked by:** 04 — 持久化并热更新统一嵌套策略。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 正常运行不再要求 `.agent-presets/custom-subagents`
-- [ ] 开发模板和测试 profile 不复制专用 Preset，也不把默认 Preset改为 custom-subagents
-- [ ] Host 插件行单独激活 Catalog、Settings、Delegate 和策略
-- [ ] standard/code/cordis 可用模式继续正常运行，非标准模式内部挂载对应官方 Agent Preset
-- [ ] 删除或隔离过时的专用 Preset 资产和 bootstrap 复制逻辑，不影响公开包
-- [ ] README 和脚本不再把复制/选择专用 Preset作为必要步骤
-- [ ] 测试在默认 DSH Preset 下证明根 Agent 获得 `delegate_agent` 且模式委派通过
+- [x] 正常运行不再要求 `.agent-presets/custom-subagents`
+- [x] 开发模板和测试 profile 不复制专用 Preset，也不把默认 Preset改为 custom-subagents
+- [x] Host 插件行单独激活 Catalog、Settings、Delegate 和策略
+- [x] standard/code/cordis 可用模式继续正常运行，非标准模式内部挂载对应官方 Agent Preset
+- [x] 删除或隔离过时的专用 Preset 资产和 bootstrap 复制逻辑，不影响公开包
+- [x] README 和脚本不再把复制/选择专用 Preset作为必要步骤
+- [x] 测试在默认 DSH Preset 下证明根 Agent 获得 `delegate_agent` 且模式委派通过

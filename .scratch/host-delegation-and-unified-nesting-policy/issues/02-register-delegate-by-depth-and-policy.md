@@ -6,13 +6,13 @@
 
 **Blocked by:** 01 — 从 Host 统一挂载 Delegate。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 资格规则为 depth 0 始终允许；policy=false 且 depth<3 允许；其余拒绝
-- [ ] 策略关闭时 depth 1/2 Agent 获得 `delegate_agent`，depth 3 不获得
-- [ ] 策略开启时所有 depth>0 Agent 不获得，根 Agent仍获得
-- [ ] Catalog enabled/name/description/modes/tools 变化刷新每个合资格在线 Agent 的 schema和目录
-- [ ] LLM adapter 与 Agent 工具面变化重新评估定义可用性
-- [ ] 子 Agent 的定义工具解析只使用其自身实际可见工具，绝不扩大权限
-- [ ] 签名覆盖所有影响工具 schema/描述的事实，不因 id 未变漏掉更新
-- [ ] 测试覆盖 policy × depth 0/1/2/3 的 `delegate_agent` 可见性矩阵
+- [x] 资格规则为 depth 0 始终允许；policy=false 且 depth<3 允许；其余拒绝
+- [x] 策略关闭时 depth 1/2 Agent 获得 `delegate_agent`，depth 3 不获得
+- [x] 策略开启时所有 depth>0 Agent 不获得，根 Agent仍获得
+- [x] Catalog enabled/name/description/modes/tools 变化刷新每个合资格在线 Agent 的 schema和目录
+- [x] LLM adapter 与 Agent 工具面变化重新评估定义可用性
+- [x] 子 Agent 的定义工具解析只使用其自身实际可见工具，绝不扩大权限
+- [x] 签名覆盖所有影响工具 schema/描述的事实，不因 id 未变漏掉更新
+- [x] 测试覆盖 policy × depth 0/1/2/3 的 `delegate_agent` 可见性矩阵

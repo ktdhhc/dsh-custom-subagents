@@ -6,12 +6,12 @@
 
 **Blocked by:** `.scratch/review-followups/issues/01-declare-catalog-readiness-dependency.md` — 声明 Delegate 的 Definition Catalog 就绪依赖；`.scratch/official-plugin-distribution-and-client-bundle/issues/01-upgrade-dsh-baseline-to-rc8.md` — 升级并验证 DSH rc.8 基线。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Host 主插件在 Catalog、tools、subagents、llm 等正式依赖就绪后激活 Delegate
-- [ ] 不再要求 Agent Preset 行显式挂载 Delegate
-- [ ] root Context 监听所有 `agent/created` 和 `agent/disposed`
-- [ ] 深度 0 的根 Agent 获得恰好一个作用域 `delegate_agent`
-- [ ] Agent dispose、Host卸载和 HMR 会精确移除工具、监听与 provider 注册
-- [ ] Delegate 先于 Catalog 时等待，Catalog 移除/恢复时正确卸载/重激活
-- [ ] 真实 Cordis 生命周期测试覆盖挂载、Agent 创建、销毁、Host 重载和无重复注册
+- [x] Host 主插件在 Catalog、tools、subagents、llm 等正式依赖就绪后激活 Delegate
+- [x] 不再要求 Agent Preset 行显式挂载 Delegate
+- [x] root Context 监听所有 `agent/created` 和 `agent/disposed`
+- [x] 深度 0 的根 Agent 获得恰好一个作用域 `delegate_agent`
+- [x] Agent dispose、Host卸载和 HMR 会精确移除工具、监听与 provider 注册
+- [x] Delegate 先于 Catalog 时等待，Catalog 移除/恢复时正确卸载/重激活
+- [x] 真实 Cordis 生命周期测试覆盖挂载、Agent 创建、销毁、Host 重载和无重复注册

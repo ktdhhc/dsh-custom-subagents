@@ -411,6 +411,90 @@ async function main() {
       }
     }
 
+    // Sixth scenario: the depth chain. With the policy off, depth-1 and
+    // depth-2 agents carry delegate_agent and can delegate onward, while the
+    // depth-3 agent cannot (hard limit) — the chain stops at depth 3.
+    const settingsView6 = await apiCall(base, 'settings.describe', {})
+    const customNs6 = settingsView6.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    const chainDefinition = {
+      id: '66666666-6666-4666-8666-666666666666',
+      name: 'Depth Chain Tester',
+      description: 'Delegates onward to grow the chain.',
+      systemPrompt: 'You are a depth chain tester.',
+      model: { kind: 'parent' },
+      context: 'fresh',
+      tools: ['read'],
+      modes: ['standard'],
+      inheritTools: false,
+    }
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['definitions'], value: [chainDefinition] }],
+      expectedRevision: customNs6.revision,
+    })
+
+    const created6 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created6.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a depth chain smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created6.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const state6 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    // Each chain agent makes two requests (its tool call and its reply after
+    // the tool result); the chain itself is the tool-call sequence.
+    const chainRequests = state6.requests.filter((request) => request.childKind === 'depth-chain-tester' && !request.toolResult)
+    if (chainRequests.length !== 3) {
+      throw new Error(`depth chain stopped early: ${JSON.stringify(chainRequests.map((request) => request.toolNames))}`)
+    }
+    if (!chainRequests[0].toolNames.includes('delegate_agent')) {
+      throw new Error(`depth-1 chain agent lacks delegate_agent: ${JSON.stringify(chainRequests[0].toolNames)}`)
+    }
+    if (!chainRequests[1].toolNames.includes('delegate_agent')) {
+      throw new Error(`depth-2 chain agent lacks delegate_agent: ${JSON.stringify(chainRequests[1].toolNames)}`)
+    }
+    if (chainRequests[2].toolNames.includes('delegate_agent')) {
+      throw new Error(`depth-3 chain agent still sees delegate_agent: ${JSON.stringify(chainRequests[2].toolNames)}`)
+    }
+
+    // Seventh scenario: flipping the nesting policy on hot-updates every
+    // online agent. A fresh root's depth-1 child then has no delegate_agent,
+    // so the chain stops immediately.
+    const settingsView7 = await apiCall(base, 'settings.describe', {})
+    const customNs7 = settingsView7.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    await apiCall(base, 'settings.mutate', {
+      ns: 'custom-subagents',
+      ops: [{ op: 'set', path: ['blockNestedDelegation'], value: true }],
+      expectedRevision: customNs7.revision,
+    })
+
+    const created7 = await apiCall(base, 'session.create', { cwd: ROOT })
+    await apiCall(base, 'session.prompt', {
+      sessionId: created7.sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'Use delegate_agent for a depth chain smoke test.' }],
+    })
+    await waitFor(async () => {
+      const value = await apiCall(base, 'session.history', { sessionId: created7.sessionId })
+      const ended = value.events.some(({ event }) => event.type === 'turn/end')
+      return ended ? value : null
+    }, 30000, 250)
+
+    const state7 = await readJson(`http://127.0.0.1:${mockPort}/state`)
+    const scenario7Requests = state7.requests.slice(state6.requests.length)
+    const blockedChain = scenario7Requests.filter((request) => request.childKind === 'depth-chain-tester' && !request.toolResult)
+    if (blockedChain.length !== 1) {
+      throw new Error(`policy-on chain did not stop at depth 1: ${JSON.stringify(blockedChain.map((request) => request.toolNames))}`)
+    }
+    if (blockedChain[0].toolNames.includes('delegate_agent')) {
+      throw new Error(`policy-on depth-1 chain agent still sees delegate_agent: ${JSON.stringify(blockedChain[0].toolNames)}`)
+    }
+
     console.log('E2E OK')
     console.log(JSON.stringify({
       sessionId: created.sessionId,
@@ -430,6 +514,9 @@ async function main() {
       inheritedModeChildTools: inheritedModeChild.toolNames,
       recursiveSessionId: created5.sessionId,
       recursiveChildTools: recursiveChild.toolNames,
+      depthChainLength: chainRequests.length,
+      depthChainTools: chainRequests.map((request) => request.toolNames),
+      blockedChainLength: blockedChain.length,
     }, null, 2))
   } finally {
     web.kill('SIGTERM')

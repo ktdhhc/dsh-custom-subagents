@@ -6,13 +6,13 @@
 
 **Blocked by:** 03 — 统一三种创建工具的可见性与执行守卫。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] settings 缺字段时归一化为 false，存量配置默认允许嵌套
-- [ ] UI 每次切换立即通过通用 Settings mutation 写 `blockNestedDelegation`
-- [ ] definitions CRUD 仍只经过 Catalog Remote，与策略写路径严格分离
-- [ ] false→true 后已运行子 Agent 的三种创建调用立即被 guard 拒绝，工具面最终隐藏
-- [ ] true→false 后未达深度上限的在线子 Agent 获得 `delegate_agent` 并恢复原生创建工具
-- [ ] 策略切换不打断或删除已运行子 Agent 实例
-- [ ] 停止并重启 DSH 后恢复相同布尔值
-- [ ] 热切换与重启测试覆盖 true/false、深度 0–3 和并发中的陈旧 schema
+- [x] settings 缺字段时归一化为 false，存量配置默认允许嵌套
+- [x] UI 每次切换立即通过通用 Settings mutation 写 `blockNestedDelegation`
+- [x] definitions CRUD 仍只经过 Catalog Remote，与策略写路径严格分离
+- [x] false→true 后已运行子 Agent 的三种创建调用立即被 guard 拒绝，工具面最终隐藏
+- [x] true→false 后未达深度上限的在线子 Agent 获得 `delegate_agent` 并恢复原生创建工具
+- [x] 策略切换不打断或删除已运行子 Agent 实例
+- [x] 停止并重启 DSH 后恢复相同布尔值
+- [x] 热切换与重启测试覆盖 true/false、深度 0–3 和并发中的陈旧 schema

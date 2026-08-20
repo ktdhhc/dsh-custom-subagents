@@ -6,6 +6,8 @@ const FULL_VISIBLE = [
   'read', 'glob', 'grep', 'write', 'edit', 'bash', 'web_search',
   'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
 ]
+// delegate_agent is intentionally NOT in the base visible set: it only ever
+// appears through a scoped registration (ours, or a conflicting plugin's).
 
 function makeAgent(id, visible = FULL_VISIBLE, depth = 0) {
   const scoped = { registered: [], disposed: [], restrictions: [] }
@@ -128,7 +130,7 @@ function makeCtx(options = {}) {
       return undefined
     },
     root: null,
-    logger: { warn() {} },
+    logger: options.logger ?? { warn() {} },
     effect(fn) {
       const dispose = fn()
       ctx.teardown = dispose
@@ -376,7 +378,7 @@ test('nested delegation eligibility follows the unified policy (Spec 04-02)', ()
 
   // Policy off (default): a depth-1 child below the hard limit is eligible
   // and receives the tool — the Spec 04 intentional capability expansion.
-  const child = makeAgent('child', ['subagent', 'subagent_fork', 'delegate_agent'], 1)
+  const child = makeAgent('child', ['subagent', 'subagent_fork'], 1)
   events.get('agent/created')({ agent: child.agent })
   assert.equal(child.scoped.registered.length, 1)
 
@@ -384,7 +386,7 @@ test('nested delegation eligibility follows the unified policy (Spec 04-02)', ()
   const catalogBlocked = makeCatalog([def({ id: 'def-create', tools: ['read'] })], { getFallback: () => def(), blockNestedDelegation: true })
   const { ctx: ctxBlocked, events: eventsBlocked } = makeCtx({ catalog: catalogBlocked })
   applyDelegate(ctxBlocked)
-  const childBlocked = makeAgent('child-blocked', ['subagent', 'subagent_fork', 'delegate_agent'], 1)
+  const childBlocked = makeAgent('child-blocked', ['subagent', 'subagent_fork'], 1)
   eventsBlocked.get('agent/created')({ agent: childBlocked.agent })
   assert.equal(childBlocked.scoped.registered.length, 0)
 })
@@ -455,10 +457,50 @@ test('04-03: ineligible agents get a deny restriction for native creation tools 
   assert.deepEqual(child.scoped.restrictions, [{ deny: ['subagent'] }], 'deny is the intersection with visible tools')
   assert.deepEqual(child.scoped.registered, [], 'delegate_agent visibility is registration-based, never a deny')
 
-  const deep = makeAgent('deep', ['subagent', 'subagent_fork', 'list_agents', 'delegate_agent'], 3)
+  const deep = makeAgent('deep', ['subagent', 'subagent_fork', 'list_agents'], 3)
   events.get('agent/created')({ agent: deep.agent })
   assert.deepEqual(deep.scoped.restrictions, [{ deny: ['subagent', 'subagent_fork'] }], 'control tools and delegate_agent never enter the deny')
   assert.deepEqual(deep.scoped.registered, [], 'depth 3 has no registration even with the policy off')
+})
+
+test('04-06: another plugin owning delegate_agent in an agent scope is not overwritten and recovers when released', () => {
+  const catalog = makeCatalog([def()])
+  const warns = []
+  const { ctx, events } = makeCtx({ catalog, logger: { warn(message) { warns.push(message) } } })
+  // The root tools view must reflect per-agent scope registrations, like the
+  // real registry's layer merge.
+  const scopedByName = new Map()
+  ctx.tools.schemas = (scope) => {
+    const names = new Set(scope?.visible ?? [])
+    for (const definition of scopedByName.get(scope) ?? []) names.add(definition.name)
+    return [...names].map((name) => ({ name, description: name, parameters: {} }))
+  }
+  applyDelegate(ctx)
+
+  // A conflicting plugin already registered delegate_agent in this scope: the
+  // agent's visible set carries the name before we ever register.
+  const foreign = { name: 'delegate_agent', description: 'foreign registration', parameters: {} }
+  const { agent: child, scoped } = makeAgent('child', ['read', 'glob', 'grep', 'subagent', 'subagent_fork'], 1)
+  scoped.registered.push(foreign)
+  scopedByName.set(child, scoped.registered)
+
+  events.get('agent/created')({ agent: child })
+  assert.equal(scoped.registered.length, 1, 'the foreign registration is not overwritten')
+  assert.equal(scoped.registered[0], foreign)
+  assert.equal(warns.length, 1, 'one actionable diagnostic')
+  assert.match(warns[0], /another plugin already registered/, 'diagnostic names the conflict')
+
+  // The conflict is per-agent: another agent without it registers normally.
+  const { agent: other, scoped: otherScoped } = makeAgent('other', FULL_VISIBLE, 1)
+  events.get('agent/created')({ agent: other })
+  assert.deepEqual(otherScoped.registered.map((d) => d.name), ['delegate_agent'])
+
+  // Recovery: when the conflicting plugin releases the name, the next
+  // tools/change re-evaluates and registers the tool.
+  const foreignIndex = scoped.registered.indexOf(foreign)
+  scoped.registered.splice(foreignIndex, 1)
+  events.get('tools/change')()
+  assert.deepEqual(scoped.registered.map((d) => d.name), ['delegate_agent'], 'registration recovers after the conflict is released')
 })
 
 test('04-04: flipping the policy hot-updates guard, registration and visibility for an online child', () => {

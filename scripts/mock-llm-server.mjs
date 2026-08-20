@@ -8,6 +8,7 @@ const DEFINITION_2_ID = process.env.MOCK_DEFINITION_2_ID ?? '22222222-2222-4222-
 const DEFINITION_3_ID = process.env.MOCK_DEFINITION_3_ID ?? '33333333-3333-4333-8333-333333333333'
 const DEFINITION_4_ID = process.env.MOCK_DEFINITION_4_ID ?? '44444444-4444-4444-8444-444444444444'
 const DEFINITION_5_ID = process.env.MOCK_DEFINITION_5_ID ?? '55555555-5555-4555-8555-555555555555'
+const DEFINITION_6_ID = process.env.MOCK_DEFINITION_6_ID ?? '66666666-6666-4666-8666-666666666666'
 writeFileSync(LOG, '')
 const requests = []
 const triggered = new Set()
@@ -75,10 +76,17 @@ const server = http.createServer((req, res) => {
             ? 'inherited-mode-tester'
             : systemText.includes('You are a recursive specialist.')
               ? 'recursive-specialist'
-              : null
+              : systemText.includes('You are a depth chain tester.')
+                ? 'depth-chain-tester'
+                : null
     const isChild = childKind !== null
-    const trigger = !isChild && !toolResult && toolNames.includes('delegate_agent')
-      ? userText.includes('skills smoke') ? 'second' : userText.includes('inherited PTC smoke') ? 'fourth' : userText.includes('recursive smoke') ? 'fifth' : userText.includes('mode smoke') ? 'third' : userText.includes('delegate_agent') && userText.includes('smoke test') ? 'first' : null
+    // A child in the depth-chain scenario keeps delegating (its prompt is
+    // 'depth chain step'), so the chain can grow to the hard depth limit.
+    const trigger = !toolResult && toolNames.includes('delegate_agent')
+      ? isChild
+        ? userText.includes('depth chain step') ? 'chain' : null
+        : userText.includes('depth chain smoke') ? 'chain-root'
+          : userText.includes('skills smoke') ? 'second' : userText.includes('inherited PTC smoke') ? 'fourth' : userText.includes('recursive smoke') ? 'fifth' : userText.includes('mode smoke') ? 'third' : userText.includes('delegate_agent') && userText.includes('smoke test') ? 'first' : null
       : null
     const callDefinition = trigger === 'first' && !triggered.has('first')
       ? DEFINITION_ID
@@ -90,8 +98,10 @@ const server = http.createServer((req, res) => {
             ? DEFINITION_4_ID
             : trigger === 'fifth' && !triggered.has('fifth')
               ? DEFINITION_5_ID
+            : trigger === 'chain-root' || trigger === 'chain'
+              ? DEFINITION_6_ID
               : null
-    if (callDefinition !== null) triggered.add(trigger)
+    if (callDefinition !== null && trigger !== 'chain-root' && trigger !== 'chain') triggered.add(trigger)
     requests.push({ id, toolNames, isChild, childKind, toolResult, trigger, callDefinition })
     appendFileSync(LOG, `${id} tools=${JSON.stringify(toolNames)} child=${childKind ?? 'root'} toolResult=${toolResult} trigger=${trigger ?? '-'} call=${callDefinition ?? '-'}\n`)
 
@@ -99,7 +109,9 @@ const server = http.createServer((req, res) => {
       const args = JSON.stringify({
         definition_id: callDefinition,
         description: 'integration test',
-        prompt: 'Reply with the exact text SPECIALIST_OK',
+        prompt: trigger === 'chain-root' || trigger === 'chain'
+          ? 'depth chain step'
+          : 'Reply with the exact text SPECIALIST_OK',
         ...(trigger === 'third' || trigger === 'fourth' ? { mode: 'code' } : {}),
       })
       sse(res, [
