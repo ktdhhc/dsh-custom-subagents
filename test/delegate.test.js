@@ -461,6 +461,45 @@ test('04-03: ineligible agents get a deny restriction for native creation tools 
   assert.deepEqual(deep.scoped.registered, [], 'depth 3 has no registration even with the policy off')
 })
 
+test('04-04: flipping the policy hot-updates guard, registration and visibility for an online child', () => {
+  let policy = false
+  let listener
+  const catalog = {
+    list: () => [],
+    get: () => undefined,
+    get blockNestedDelegation() { return policy },
+    watch(fn) { listener = fn; fn(); return () => { listener = undefined } },
+  }
+  const { ctx, events, guards, subagents } = makeCtx({ catalog })
+  applyDelegate(ctx)
+
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+  events.get('agent/created')({ agent: child.agent })
+  assert.equal(child.scoped.registered.length, 1)
+  assert.equal(child.scoped.restrictions.length, 0)
+
+  // Flip on: the guard reads the policy live, so denial is immediate even
+  // before any refresh; registration and visibility catch up on the watch.
+  policy = true
+  assert.match(guards[0]({ agent: child.agent, name: 'subagent' }), /disabled in Settings/, 'guard denies immediately after the flip')
+  assert.match(guards[0]({ agent: child.agent, name: 'delegate_agent' }), /disabled in Settings/)
+  listener()
+  assert.equal(child.scoped.disposed.length, 1, 'the online child tool registration is disposed')
+  assert.deepEqual(child.scoped.restrictions, [{ deny: ['subagent', 'subagent_fork'] }], 'native creation tools hidden')
+
+  // Flip off: the same online child regains the tool, the restriction drops,
+  // and the guard allows again.
+  policy = false
+  assert.equal(guards[0]({ agent: child.agent, name: 'subagent' }), undefined, 'guard allows immediately after the flip back')
+  listener()
+  assert.equal(child.scoped.registered.length, 2, 'delegate_agent registered again for the online child')
+  assert.equal(child.scoped.restrictions.length, 0)
+
+  // The flips never started, disposed or re-created any subagent instance.
+  assert.equal(subagents.starts.length, 0)
+  assert.equal(subagents.continuableStarts.length, 0)
+})
+
 test('04-03: the depth-limit restriction applies with the policy off at depth 3', () => {
   const catalog = makeCatalog([])
   const { ctx, events } = makeCtx({ catalog })

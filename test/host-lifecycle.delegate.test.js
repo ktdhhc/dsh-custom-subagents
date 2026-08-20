@@ -238,3 +238,61 @@ test('04-01: unloading the Host cleans every scoped registration and a remount r
   ctx.emit('agent/created', { agent: agent2 })
   assert.deepEqual(registered2, ['delegate_agent'])
 })
+
+test('04-04: a missing policy field normalizes to false, and the value survives a restart', async () => {
+  // Fresh settings without the policy field: defaults to false.
+  const settings = makeSettings({ definitions: [] })
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', settings)
+  await ctx.plugin(hostPlugin)
+  assert.equal(ctx.get('subagentDefinitions').blockNestedDelegation, false)
+
+  // Simulate the UI toggle: a generic settings write, hot-refreshed live.
+  await settings.update('custom-subagents', { blockNestedDelegation: true })
+  assert.equal(ctx.get('subagentDefinitions').blockNestedDelegation, true)
+
+  // Restart #1: a fresh Host over the persisted value restores true.
+  const restarted1 = makeSettings({ ...settings.describe()[0].value })
+  const ctx2 = new Context()
+  await ctx2.plugin(() => {})
+  installBaseServices(ctx2)
+  ctx2.provide('settings', restarted1)
+  await ctx2.plugin(hostPlugin)
+  assert.equal(ctx2.get('subagentDefinitions').blockNestedDelegation, true, 'restart restores true')
+
+  // Flip off, restart #2: restores false.
+  await restarted1.update('custom-subagents', { blockNestedDelegation: false })
+  const restarted2 = makeSettings({ ...restarted1.describe()[0].value })
+  const ctx3 = new Context()
+  await ctx3.plugin(() => {})
+  installBaseServices(ctx3)
+  ctx3.provide('settings', restarted2)
+  await ctx3.plugin(hostPlugin)
+  assert.equal(ctx3.get('subagentDefinitions').blockNestedDelegation, false, 'restart restores false')
+})
+
+test('04-04: an online depth-1 child hot-updates when the policy flips, without touching instances', async () => {
+  const settings = makeSettings({ definitions: [], blockNestedDelegation: false })
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', settings)
+  await ctx.plugin(hostPlugin)
+
+  const { agent, registered } = makeAgentContext(ctx, 'agent-1', 1)
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, ['delegate_agent'])
+
+  await settings.update('custom-subagents', { blockNestedDelegation: true })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(registered, [], 'delegate_agent removed from the online child after the flip')
+
+  await settings.update('custom-subagents', { blockNestedDelegation: false })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(registered, ['delegate_agent'], 'delegate_agent restored after the flip back')
+
+  // The flips never disposed or re-created any subagent instance.
+  assert.deepEqual(ctx.get('subagentDefinitions').list(), [])
+})
