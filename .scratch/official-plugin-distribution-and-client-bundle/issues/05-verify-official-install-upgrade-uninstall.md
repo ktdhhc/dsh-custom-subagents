@@ -6,13 +6,13 @@
 
 **Blocked by:** 04 — 增加客户端陈旧与 npm pack 发布门禁；`.scratch/host-delegation-and-unified-nesting-policy/issues/06-verify-host-delegation-depth-matrix-e2e.md` — Host 委派深度矩阵 E2E。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 测试通过 `dsh plugin --profile <name> add ./package.tgz` 安装到全新 rc.8 profile
-- [ ] `dsh --profile <name> --dump-config` 显示本 Bundle 配置层且默认 Preset未被改写
-- [ ] 实际启动 Web 后 Settings 页面、Catalog Remote 和根 Agent `delegate_agent` 可用
-- [ ] 安装流程不创建源码软链、不手工复制 Preset、不使用仓库 `.dsh-home`
-- [ ] 升级使用明确的 pnpm 转发语义，并保留 Definition Catalog 与 `blockNestedDelegation`
-- [ ] 升级后加载新客户端产物且 Remote namespace 不重复
-- [ ] `dsh plugin --profile <name> remove dsh-custom-subagents` 后 Host、Settings section、Remote namespace、工具和 providers 全部清理
-- [ ] 卸载不修改其他 profile 插件和用户覆盖
+- [x] 测试通过 `dsh plugin --profile <name> add ./package.tgz` 安装到全新 rc.8 profile
+- [x] `dsh --profile <name> --dump-config` 显示本 Bundle 配置层且默认 Preset未被改写
+- [x] 实际启动 Web 后 Settings 页面、Catalog Remote 和根 Agent `delegate_agent` 可用
+- [x] 安装流程不创建源码软链、不手工复制 Preset、不使用仓库 `.dsh-home`
+- [x] 升级使用明确的 pnpm 转发语义，并保留 Definition Catalog 与 `blockNestedDelegation`
+- [x] 升级后加载新客户端产物且 Remote namespace 不重复
+- [x] `dsh plugin --profile <name> remove dsh-custom-subagents` 后 Host、Settings section、Remote namespace、工具和 providers 全部清理
+- [x] 卸载不修改其他 profile 插件和用户覆盖

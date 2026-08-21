@@ -139,11 +139,19 @@ async function main() {
     // is still on (default) and confirm it persists. With the client bundle
     // statically inlining the Catalog Remote (Spec 03), saving goes through the
     // Catalog seam and the definition appears in the list.
+    if (!(await page.locator('body').innerText()).includes('可用模式')) {
+      throw new Error('the editor does not expose the 可用模式 field')
+    }
     await page.getByText('PTC 模式', { exact: true }).click()
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForTimeout(1200)
     if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
       throw new Error('saved specialist did not appear in the list view')
+    }
+    // Spec 02: a successful save must NOT show a success toast.
+    const afterSave = await page.locator('body').innerText()
+    if (afterSave.includes('保存成功') || afterSave.includes('成功保存')) {
+      throw new Error('a success toast appeared after saving')
     }
 
     let settings = await apiCall(base, 'settings.describe', {})
@@ -153,6 +161,31 @@ async function main() {
       || saved.inheritTools !== true
       || JSON.stringify(saved.modes) !== JSON.stringify(['standard', 'code'])) {
       throw new Error(`mode/inherit independence was not persisted: ${JSON.stringify(saved)}`)
+    }
+
+    // Spec 02: the list has exactly ONE global nesting switch, and the per-row
+    // enable/disable switch persists through the Catalog Remote.
+    if (await page.locator('label').filter({ hasText: '禁止嵌套委派' }).count() !== 1) {
+      throw new Error('the list page must expose exactly one nested-delegation switch')
+    }
+    await page.locator('label[title="已启用"] input').click()
+    await page.waitForTimeout(800)
+    settings = await apiCall(base, 'settings.describe', {})
+    ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (saved?.enabled !== false) throw new Error('disabling a definition did not persist')
+    await page.locator('label[title="已禁用"] input').click()
+    await page.waitForTimeout(800)
+    settings = await apiCall(base, 'settings.describe', {})
+    ns = settings.namespaces.find((entry) => entry.ns === 'custom-subagents')
+    saved = ns?.value?.definitions?.find((entry) => entry.name === 'UI Smoke Tester')
+    if (saved?.enabled !== true) throw new Error('re-enabling a definition did not persist')
+
+    // Spec 02: the refresh entry refreshes the catalog without losing state.
+    await page.getByRole('button', { name: '刷新', exact: true }).click()
+    await page.waitForTimeout(800)
+    if (!(await page.locator('body').innerText()).includes('UI Smoke Tester')) {
+      throw new Error('refresh lost the saved definition from the list')
     }
 
     await page.getByRole('button', { name: '编辑', exact: true }).click()
@@ -194,12 +227,31 @@ async function main() {
       throw new Error('edited name did not appear in the list view')
     }
 
+    // Spec 02: the editor carries its own delete button, same behavior as the
+    // list row delete.
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    await page.waitForTimeout(300)
     await page.getByRole('button', { name: '删除', exact: true }).click()
     await page.waitForTimeout(300)
     await page.getByRole('button', { name: '删除', exact: true }).last().click()
     await page.waitForTimeout(1000)
     if (!(await page.locator('body').innerText()).includes('还没有已保存的专业子 Agent')) {
-      throw new Error('delete did not return the catalog to the empty list state')
+      throw new Error('editor delete did not return the catalog to the empty list state')
+    }
+
+    // List-row delete stays available and behaves identically.
+    await page.getByRole('button', { name: '新建', exact: true }).click()
+    await page.locator('#subagent-name').fill('List Delete Tester')
+    await page.locator('#subagent-description').fill('Deleted from the list row.')
+    await page.locator('#subagent-system-prompt').fill('You are a list delete tester.')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.waitForTimeout(1200)
+    await page.getByRole('button', { name: '删除', exact: true }).click()
+    await page.waitForTimeout(300)
+    await page.getByRole('button', { name: '删除', exact: true }).last().click()
+    await page.waitForTimeout(1000)
+    if (!(await page.locator('body').innerText()).includes('还没有已保存的专业子 Agent')) {
+      throw new Error('list delete did not return the catalog to the empty list state')
     }
     if (pageErrors.length > 0) throw new Error(`browser page errors: ${pageErrors.join('; ')}`)
 
@@ -207,8 +259,14 @@ async function main() {
     console.log(JSON.stringify({
       catalogRemoteMounted: true,
       created: true,
+      modesField: true,
+      noSuccessToast: true,
+      singleNestingSwitch: true,
+      enableTogglePersisted: true,
+      refreshEntry: true,
       duplicateCancelPreservedCatalog: true,
       renamed: 'UI Smoke Tester Renamed',
+      editorDelete: true,
       deleted: true,
     }, null, 2))
   } finally {

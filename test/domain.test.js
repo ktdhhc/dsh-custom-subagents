@@ -1,8 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CAPABILITY_IDS,
-  TOOL_TOKEN_IDS,
   DEFINITION_TOOL_TOKEN_IDS,
   CONTEXT_SOURCES,
   HARD_MAX_DEPTH,
@@ -172,23 +170,14 @@ test('unknown tool tokens and unknown internal tools fail loudly', () => {
   assert.throws(() => resolveToolFilter(['not_a_token'], ['x']), CapabilityResolutionError)
 })
 
-test('agent_control maps to native agent control tools when they are visible', () => {
-  assert.equal(TOOL_TOKEN_IDS.includes('agent_control'), true)
-  const visible = [
+test('agent_control is no longer a grantable token (P2 retirement)', () => {
+  assert.throws(() => resolveToolFilter(['agent_control'], [
     'subagent', 'subagent_fork', 'list_agents', 'send_message', 'interrupt_agent',
-  ]
-  const filter = resolveToolFilter(['agent_control'], visible)
-  assert.deepEqual(filter.allow, visible)
-})
-
-test('agent_control fails all-or-nothing when any agent control tool is missing', () => {
-  assert.throws(
-    () => resolveToolFilter(['agent_control'], ['subagent', 'subagent_fork']),
-    CapabilityResolutionError)
+  ]), CapabilityResolutionError)
 })
 
 test('skill maps to the skill loader', () => {
-  assert.equal(TOOL_TOKEN_IDS.includes('skill'), true)
+  assert.equal(DEFINITION_TOOL_TOKEN_IDS.includes('skill'), true)
   const filter = resolveToolFilter(['skill'], ['skill'], { delegateToolName: 'delegate_agent' })
   assert.deepEqual(filter.allow, ['skill'])
   assert.throws(() => resolveToolFilter(['skill'], ['read']), CapabilityResolutionError)
@@ -306,7 +295,6 @@ test('restricted tools mode never grants agent control tools from a definition',
 
 test('tool token and context vocabularies stay deliberately small', () => {
   assert.equal(DEFINITION_TOOL_TOKEN_IDS.length, 8)
-  assert.equal(TOOL_TOKEN_IDS.length, 9)
   assert.deepEqual(CONTEXT_SOURCES, ['fresh', 'inherit'])
 })
 

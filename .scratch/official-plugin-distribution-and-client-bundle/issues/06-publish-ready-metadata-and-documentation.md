@@ -6,13 +6,13 @@
 
 **Blocked by:** 05 — 验证官方安装、升级与卸载生命周期。
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] README 以 `dsh plugin --profile <name> add <package-or-tarball>` 作为正常安装方式
-- [ ] 文档给出卸载命令和经过测试的升级命令，不发明独立插件协议
-- [ ] 软链、隔离 DSH_HOME 和开发 profile 移到开发章节，不再作为用户安装步骤
-- [ ] 文档明确仅支持 DSH rc.8，且不要求复制/选择专用 Preset
-- [ ] 构建、watch、测试、pack 和发布前验证命令与实际 scripts 一致
-- [ ] Git 安装说明 prepare/allowBuilds 的安全含义，或明确标为非首选
-- [ ] package description、keywords/repository 等公开 metadata 完整，仓库可添加 dsh-plugin topic 的操作不自动执行
-- [ ] 本票不执行 npm publish、GitHub release 或外部发布动作
+- [x] README 以 `dsh plugin --profile <name> add <package-or-tarball>` 作为正常安装方式
+- [x] 文档给出卸载命令和经过测试的升级命令，不发明独立插件协议
+- [x] 软链、隔离 DSH_HOME 和开发 profile 移到开发章节，不再作为用户安装步骤
+- [x] 文档明确仅支持 DSH rc.8，且不要求复制/选择专用 Preset
+- [x] 构建、watch、测试、pack 和发布前验证命令与实际 scripts 一致
+- [x] Git 安装说明 prepare/allowBuilds 的安全含义，或明确标为非首选
+- [x] package description、keywords/repository 等公开 metadata 完整，仓库可添加 dsh-plugin topic 的操作不自动执行
+- [x] 本票不执行 npm publish、GitHub release 或外部发布动作

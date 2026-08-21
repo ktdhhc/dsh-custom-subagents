@@ -423,6 +423,9 @@ test('04-03: the unified guard denies all three creation tools with distinct rea
   for (const name of ['delegate_agent', 'subagent', 'subagent_fork']) {
     assert.equal(guard({ agent: root.agent, name }), undefined, `root may use ${name}`)
     assert.match(guard({ agent: child.agent, name }), /disabled in Settings/, `policy denial for ${name}`)
+    // Depth 3 with the policy ON is refused by the hard budget, not the
+    // policy — the reason must be the depth limit (review 10 attribution).
+    assert.match(guard({ agent: deep.agent, name }), /hard depth limit/, `depth-limit denial for ${name} even with policy on`)
   }
   // Control tools always pass the guard.
   for (const name of ['list_agents', 'send_message', 'interrupt_agent']) {
@@ -501,6 +504,44 @@ test('04-06: another plugin owning delegate_agent in an agent scope is not overw
   scoped.registered.splice(foreignIndex, 1)
   events.get('tools/change')()
   assert.deepEqual(scoped.registered.map((d) => d.name), ['delegate_agent'], 'registration recovers after the conflict is released')
+})
+
+test('04-03: the guard denial is monotonic across real dsh-tools guard composition', async () => {
+  const catalog = makeCatalog([], { blockNestedDelegation: true })
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { ToolRuntime } = await import('@deepseek-ai/dsh-tools')
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  ctx.provide('systemPrompt', { tools() {}, section() {} })
+  const runtime = new ToolRuntime(ctx, {})
+  ctx.provide('subagents', { registerProvider() { return () => {} }, getProvider() {}, start() { throw new Error('x') }, startContinuable() { throw new Error('x') } })
+  ctx.provide('llm', { async resolveModelInfo() { return {} } })
+
+  // Our plugin registers its guard on the real runtime via a scoped tools
+  // provision; a permissive guard is registered FIRST. dsh-tools' guardReason
+  // walks registrations in order and returns the first non-undefined reason,
+  // so the permissive guard cannot re-allow what ours denies.
+  runtime.guard(() => undefined)
+  const iso = ctx.isolate('delegate-host')
+  const fiber = iso.plugin({
+    inject: ['tools', 'subagents', 'llm', 'subagentDefinitions'],
+    apply(injected) {
+      // applyDelegate returns an inject disposer; a plugin body must not ALSO
+      // return it as an effect, so call it for the guard registration only.
+      applyDelegate(injected)
+    },
+  })
+  ctx.provide('subagentDefinitions', catalog)
+  await fiber
+  const child = makeAgent('child', FULL_VISIBLE, 1)
+
+  const exec = (name) => ({ agent: child.agent, name })
+  assert.match(runtime.guardReason(exec('subagent')), /disabled in Settings/)
+  assert.match(runtime.guardReason(exec('subagent_fork')), /disabled in Settings/)
+  assert.match(runtime.guardReason(exec('delegate_agent')), /disabled in Settings/)
+  assert.equal(runtime.guardReason(exec('list_agents')), undefined, 'control tools stay unguarded')
+  assert.equal(runtime.guardReason(exec('send_message')), undefined)
+  assert.equal(runtime.guardReason(exec('interrupt_agent')), undefined)
 })
 
 test('04-04: flipping the policy hot-updates guard, registration and visibility for an online child', () => {

@@ -461,6 +461,27 @@ async function main() {
     if (chainRequests[2].toolNames.includes('delegate_agent')) {
       throw new Error(`depth-3 chain agent still sees delegate_agent: ${JSON.stringify(chainRequests[2].toolNames)}`)
     }
+    // Spec 04-09: the native creation tools share the SAME hard depth budget —
+    // a depth-3 agent must not see subagent/subagent_fork either, exactly like
+    // delegate_agent. (The depth-chain definition does not inherit parent
+    // tools, so depth-1/2 agents see only delegate_agent + their tokens; the
+    // root agent's face does carry the native tools, proving the depth-3
+    // absence is the budget filter, not a missing native tool.)
+    for (const request of chainRequests) {
+      if (request.toolNames.includes('subagent') || request.toolNames.includes('subagent_fork')) {
+        throw new Error(`chain agent leaked native creation tools: ${JSON.stringify(request.toolNames)}`)
+      }
+    }
+    const rootTools6 = state6.requests.find((request) => request.trigger === 'chain-root' && !request.isChild)
+    if (!rootTools6?.toolNames.includes('subagent') || !rootTools6?.toolNames.includes('subagent_fork')) {
+      throw new Error(`root agent lacks native subagent tools: ${JSON.stringify(rootTools6?.toolNames)}`)
+    }
+    // The depth budget applies at execution time too, independent of tool-face
+    // visibility: the depth-3 chain agent's delegate_agent registration is gone
+    // (asserted above), so a stale-schema call would be rejected by the guard
+    // with the hard-depth reason — the same reason the native tools' provider
+    // applies. The shared canCreateAtDepth gate covers all three tools, and the
+    // unit matrix (test/eligibility.delegate.test.js) asserts the reasons.
 
     // Seventh scenario: flipping the nesting policy on hot-updates every
     // online agent. A fresh root's depth-1 child then has no delegate_agent,

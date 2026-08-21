@@ -119,13 +119,15 @@ test('fork mode provider seeds completed parent turns', async () => {
     { type: 'turn/end', seq: 1 },
   ]
   const registered = new Map()
-  const provider = registerModeProviders({
+  const dispose = registerModeProviders({
     subagents: {
       registerProvider(provider) { registered.set(provider.name, provider); return () => {} },
       getProvider(name) { return registered.get(name) },
     },
-  }).find((entry) => entry.name === 'custom-fork-cordis')
+  })
+  const provider = registered.get('custom-fork-cordis')
   assert.ok(provider)
+  assert.equal(typeof dispose, 'function', 'registerModeProviders must return a disposer')
   const request = baseRequest({ parent: env.parent, agentPreset: 'cordis', inheritTools: false })
   const run = await provider.start(request)
   assert.equal(run.localAgent.id, 'child-id')

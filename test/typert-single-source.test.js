@@ -29,7 +29,12 @@ test('lib/typert.schemas.js is derived from the single source of truth in src/ty
 test('lib/typert.remote-client.js is derived from the single source of truth in src/typert', () => {
   const authority = read('src/typert/remote.js')
   const published = read('lib/typert.remote-client.js')
-  assert.equal(published, authority, 'lib/typert.remote-client.js must match src/typert/remote.js')
+  // The derived artifact rewrites the authority's internal schema import to
+  // the published file name; everything else stays identical.
+  const expected = authority.replaceAll('./schemas.js', './typert.schemas.js')
+  assert.equal(published, expected, 'lib/typert.remote-client.js must equal src/typert/remote.js with the schema import rewritten')
+  assert.ok(!published.includes('./schemas.js'), 'the derived remote must not reference a non-existent lib/schemas.js')
+  assert.ok(published.includes('./typert.schemas.js'), 'the derived remote must reference the published schema file')
 })
 
 test('there is no duplicate hand-maintained copy of the Typert contract under src/client', () => {

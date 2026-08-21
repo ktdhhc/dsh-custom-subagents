@@ -78,6 +78,32 @@ test('every declared export resolves from the package root', () => {
   }
 })
 
+test('every declared export actually resolves when imported (Spec 03-06 / review 06)', async () => {
+  for (const [subpath, entry] of Object.entries(pkg.exports)) {
+    if (subpath === './package.json') continue
+    const candidate = typeof entry === 'object' ? entry.default : entry
+    if (typeof candidate !== 'string') continue
+    const target = join(ROOT, candidate.replace(/^\.\//, ''))
+    if (subpath === './client') {
+      // The client bundle is a browser lazy-CJS loader artifact; it cannot be
+      // evaluated under Node. At minimum its transitive imports must resolve
+      // (the load fails on missing modules before touching window).
+      const source = readFileSync(target, 'utf8')
+      const imports = [...source.matchAll(/require\s*\(\s*["']([^"']+)["']\s*\)/g)].map((match) => match[1])
+      for (const specifier of imports) {
+        if (!specifier.startsWith('.')) continue
+        const resolved = resolve(dirname(target), specifier)
+        assert.ok(existsSync(resolved), `export ${subpath} requires ${specifier} which does not resolve`)
+      }
+      continue
+    }
+    // A real dynamic import must succeed — file existence is not enough
+    // (a derived entry can import a sibling that does not exist in lib/).
+    const module = await import(target)
+    assert.ok(module !== undefined, `export ${subpath} -> ${candidate} must import successfully`)
+  }
+})
+
 test('actual tarball content is parseable and the client artifact has no self-import', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-contract-'))
   try {

@@ -835,4 +835,3 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
     }
 
 export { apply }
-// stale probe

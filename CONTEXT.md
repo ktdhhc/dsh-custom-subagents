@@ -39,3 +39,23 @@
 ## 父模型（Parent Model）
 
 发起委派的父 Agent 当前使用的模型路由。选择“使用父模型”的子 Agent 定义会在创建实例时继承该路由。
+
+## DSH 未文档化接缝依赖（rc.8）
+
+本插件依赖 `@deepseek-ai/dsh-subagent` 与 `@deepseek-ai/dsh-agent` 中部分未进入
+稳定文档面的导出。rc.8 升级时逐项核对，任一签名变化都会在委派路径上立即暴露：
+
+- `delegationDepthOf(agent)`（dsh-subagent/depth）：读取 session header
+  `delegationDepth` 与运行时 `AgentOptions.subagentDepth` 的较大值；运行时字段
+  非负安全整数校验失败会抛 TypeError。Host 统一嵌套策略的资格判定依赖它。
+- `childSessionMeta`、`resolveChildAgentOptions`、`resolveChildDepth`：
+  `mode-provider.js` 组装子会话元数据与深度时使用，是 custom provider 与原生
+  spawn/fork 行为对齐的关键。
+- `captureDelegatedPolicyOverrides` / `appendDelegatedPolicyOverrides`：
+  自定义 provider 透传父会话委派策略覆盖的未文档化接缝。
+- `assertSubagentMaxDepth`、`finalAssistantOutput`、`foldConsumedWork`：
+  深度预算校验与前台结果折叠，属内部 helper。
+- `agent/created` / `agent/disposed` 事件载荷 `{ agent }` 与 root 监听器的
+  全局可见性语义（dsh-agent 注册表）。
+- `tools.restrict()` 的"仅过滤继承工具"语义与 `tools.guard()` 的首个拒绝
+  单调组合（dsh-tools）：delegate 可见性/守卫实现依赖这两条。

@@ -52,6 +52,14 @@ function reactMock() {
   }
 }
 
+function makeSlots() {
+  return {
+    registered: [],
+    inject(key, cb) { this.injectedCallback = cb; return () => {} },
+    register(o, c) { this.registered.push({ options: o, component: c }) },
+  }
+}
+
 function makeScope() {
   return {
     bind(spec) {
@@ -111,7 +119,7 @@ test('P1-2: without a Catalog Remote, definition CRUD is refused and never touch
   const { exports } = loadClientModule(reactMock())
   const { api, mutateCalls } = makeApi()
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
   const ctx = {
     get(name) {
       if (name === 'connection') return { api }
@@ -145,7 +153,7 @@ test('P1-2: with a Catalog Remote, CRUD uses catalog.replace and never touches g
   const { api, mutateCalls } = makeApi(() => ({ result: { ok: false, error: { message: 'definitions writes forbidden' } } }))
   const catalog = makeCatalogRemote()
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
   const ctx = {
     get(name) {
       if (name === 'connection') return { api }
@@ -176,7 +184,7 @@ test('P1-2: with a mounted Catalog, replaceCatalog routes to catalog.replace and
   const { api, mutateCalls } = makeApi(() => ({ result: { ok: false, error: { message: 'definitions writes forbidden' } } }))
   const catalog = makeCatalogRemote()
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
   const ctx = {
     get(name) {
       if (name === 'connection') return { api }
@@ -202,7 +210,7 @@ test('P1-2: blockNestedDelegation policy still writes through generic settings.m
   const { exports } = loadClientModule(reactMock())
   const { api, mutateCalls } = makeApi(() => ({ result: { ok: true } }))
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
   const ctx = {
     get(name) {
       if (name === 'connection') return { api }
@@ -229,7 +237,7 @@ test('Spec03-02: Remote mount failure puts the Catalog into a failed state and r
   const { exports } = loadClientModule(reactMock())
   const { api, mutateCalls } = makeApi(() => ({ result: { ok: true } }))
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
   const mountError = new Error('remote mount rejected in test')
   const ctx = {
     get(name) {
@@ -268,7 +276,7 @@ test('Spec03-03: mount disposer is called exactly once per mount and remount doe
   const { exports } = loadClientModule(reactMock())
   const { api } = makeApi()
   const scope = makeScope()
-  const slots = { registered: [], inject(key, cb) { this.injectedCallback = cb; return () => {} }, register(o, c) { this.registered.push({ options: o, component: c }) } }
+  const slots = makeSlots()
 
   let mountCalls = 0
   let disposeCalls = 0

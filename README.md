@@ -2,13 +2,45 @@
 
 DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition Catalog、一个 Settings → 子 Agent（Subagents）页面，以及模型侧的单个 `delegate_agent` 工具。
 
-实现依据仓库内 `docs/specs/01-custom-subagent-definitions.md`，以及修订工具词汇、列表/编辑器与嵌套委派治理的 `docs/specs/02-subagents-settings-and-nesting-policy.md`。核心承诺：
+仅支持 DeepSeek Harness `0.1.0-rc.8`。实现依据仓库内 `docs/specs/01-custom-subagent-definitions.md`，以及修订工具词汇、列表/编辑器与嵌套委派治理的 `docs/specs/02-subagents-settings-and-nesting-policy.md`、官方分发与客户端构建的 `docs/specs/03-official-plugin-distribution-and-client-bundle.md`、Host 委派与统一嵌套策略的 `docs/specs/04-host-delegation-and-unified-nesting-policy.md`。核心承诺：
 
 - 每个定义只有 Name 一个可见身份；插件生成并保留稳定隐藏 id。
 - 定义是配置，实例是原生 DSH 子会话；编辑/删除定义只影响未来的委派。
 - 工具令牌是全有或全无的限制性解析，绝不授予父会话没有的工具。
 - 前端只有列表和单表单编辑器两个主视图，不暴露 provider、allow/deny、深度、后台模式等 DSH 内部概念。
 - 子 Agent 创建与控制不按定义勾选；是否禁止套娃由列表页「禁止嵌套委派」统一控制。
+
+## 安装
+
+通过官方 CLI 安装到某个 DSH profile（`plugin` 子命令把剩余参数转发给 pnpm）：
+
+```bash
+# 从 npm registry 安装
+dsh plugin --profile <name> add dsh-custom-subagents
+
+# 或安装预构建 tarball
+dsh plugin --profile <name> add ./dsh-custom-subagents-<version>.tgz
+```
+
+安装后无需软链、手工 patch 或复制 Agent Preset：Bundle 的 Host 行自动挂载
+Definition Catalog、Settings 区块、Typert Remote 与 `delegate_agent`，根 Agent
+立即获得该工具，默认 Preset 不会被改写。升级沿用 pnpm 语义：
+
+```bash
+dsh plugin --profile <name> add dsh-custom-subagents@<new-version>
+# 或：dsh plugin --profile <name> update dsh-custom-subagents
+```
+
+升级保留 Definition Catalog 与「禁止嵌套委派」设置。卸载：
+
+```bash
+dsh plugin --profile <name> remove dsh-custom-subagents
+```
+
+卸载清理全部插件贡献（settings namespace、Remote、工具、providers），不影响
+其他 profile 插件与用户覆盖。Git 源安装（`add <git-url>`）会执行包的
+`prepack` 构建脚本（`prepare` 不在包内），需 profile 显式允许构建
+（pnpm `allowBuilds`），建议优先使用 registry 或 tarball。
 
 ## 架构
 
@@ -37,6 +69,7 @@ lib/                  插件实现
 test/                 单元测试（catalog/resolver/delegate/client）
 scripts/mock-llm-server.mjs              端到端用 OpenAI 兼容 mock LLM
 scripts/e2e-smoke.mjs                    自动端到端冒烟测试
+scripts/install-lifecycle-smoke.mjs      官方安装/升级/卸载生命周期冒烟测试
 scripts/run-web.mjs                      DSH_HOME 隔离启动 Web
 .dsh-home/            本地挂载运行时（gitignored）
 ```
@@ -46,8 +79,9 @@ scripts/run-web.mjs                      DSH_HOME 隔离启动 Web
 ```bash
 npm install
 npm test          # 单元/集成测试
-npm run test:e2e  # 起临时 DSH_HOME + mock LLM，跑真实 session → delegate_agent → 子 Agent
-npm run test:ui   # 起临时 DSH_HOME + Playwright，跑 Settings → 子 Agent 真实浏览器交互
+npm run test:e2e     # 起临时 DSH_HOME + mock LLM，跑真实 session → delegate_agent → 子 Agent
+npm run test:install # 官方 dsh plugin CLI 安装/升级/卸载生命周期（真实 tarball）
+npm run test:ui      # 起临时 DSH_HOME + Playwright，跑 Settings → 子 Agent 真实浏览器交互
 ```
 
 UI 测试环境需要先安装浏览器：
@@ -58,26 +92,23 @@ PLAYWRIGHT_BROWSERS_PATH=$PWD/.pw-browsers npx playwright install chromium
 
 端到端测试会断言：根 Agent 的工具面包含 `delegate_agent`；`read/search` 子 Agent 只获得 `read/glob/grep`；`Skills` 子 Agent 只获得 `skill`；`code` 模式子 Agent 获得 `run_code`；开启工具继承时仍可选择 PTC 模式并获得 `run_code`；子 Agent 都产生带定义名称的原生 DSH 实例标签。
 
-## 本地挂载（隔离 DSH_HOME）
+## 开发
 
-本项目自带的 `.dsh-home` 已经是一个可写的最小 profile，包含：
+开发时使用仓库自带的隔离运行时或软链挂载，两者都不是用户安装步骤。
 
-- `profiles/web/cordis.patch.yml`：插入 `dsh-custom-subagents` Host 行
-- `settings.yaml`：`custom-subagents` namespace
+### 隔离 DSH_HOME
 
-启动：
+`.dsh-home` 是一个可写的最小 profile（gitignored），通过
+`npm run bootstrap` 从 `dev/dsh-home-template` 生成：
 
 ```bash
-npm run web -- --port 3081
+npm run bootstrap
+npm run web -- --port 3081   # 访问 http://127.0.0.1:3081 → Settings → 子 Agent
 ```
 
-启动后访问 `http://127.0.0.1:3081`，Settings → 子 Agent 即为管理页。
+### 软链挂载到本地 profile
 
-## 挂载到真实 profile
-
-在可写的 DSH profile 中：
-
-1. 让 profile 能解析本包，例如在 `$DSH_HOME/profiles/web/node_modules/` 下建立
+1. 在 `$DSH_HOME/profiles/web/node_modules/` 下建立
    `dsh-custom-subagents -> /path/to/dsh-subagents` 软链接。
 2. 在 profile 的 `cordis.patch.yml` 中追加 Host 行：
 
@@ -90,8 +121,21 @@ npm run web -- --port 3081
    根 Agent 即自动获得 `delegate_agent`，无需复制或切换 Agent Preset。
 3. 重启 `dsh web`。
 
-> 说明：插件不再附带专用 Agent Preset；`delegate_agent` 完全由 Host 行提供，
-> 非标准「可用模式」由插件内部按需挂载官方 `standard` / `code` / `cordis` preset。
+> 插件不附带专用 Agent Preset；`delegate_agent` 完全由 Host 行提供，非标准
+> 「可用模式」由插件内部按需挂载官方 `standard` / `code` / `cordis` preset。
+
+### 构建与发布前验证
+
+```bash
+npm run build          # tsdown 构建客户端 bundle（lib/client.js）
+npm run build:watch    # 客户端 watch 构建
+npm run check:client   # 陈旧产物门禁（源码新于产物时失败）
+npm pack --dry-run     # 发布前检查 tarball 内容
+npm test && npm run test:e2e && npm run test:install && npm run test:ui
+```
+
+`prepack` 自动执行构建与陈旧检查；`files` 白名单只发布 `lib`、Bundle patch、
+LICENSE 与 README。
 
 ## 工具令牌
 
