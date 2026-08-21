@@ -9,7 +9,7 @@
 - README 把 profile 软链、手工修改 patch 和复制专用 Agent Preset 当作正常安装路径；E2E/UI 测试也绕过了 `dsh plugin --profile … add` 的官方安装路径。
 - 浏览器客户端产物在运行时自引用 `dsh-custom-subagents/remote`。DSH 客户端模块图禁止 package row 请求自身：模块无法同时位于自身之前，自引用也不会由 Node exports 在浏览器中生成可用 URL。该失败当前被警告吞掉，真实部署中 Typert Remote contribution 可能未挂载，定义 CRUD 因而不可用。
 - 当前所谓 build 只做语法解析，没有客户端源码、依赖图、可复现 bundle 或产物陈旧校验，无法证明发布产物对应当前源码。
-- 依赖基线仍是 DSH `0.1.0-rc.7`。本项目下一版本只承诺支持官方 `0.1.0-rc.8`，不维护 rc.7/rc.8 双版本矩阵。
+- 依赖基线为 DSH `0.1.0-rc.7`。本项目只承诺支持官方 `0.1.0-rc.7`，不维护 rc.7/rc.8 双版本矩阵；`0.1.0-rc.8` 待官方安装链稳定后另行支持。
 
 用户应当能够像安装普通 DSH 插件一样安装、升级和卸载本插件，而不需要理解 profile 内部结构、创建软链、复制 Preset 或手工维护运行时文件。维护者应当能够从干净 checkout 生成确定的客户端产物和 npm tarball，并用正式安装路径验证完整生命周期。
 
@@ -17,13 +17,13 @@
 
 把项目整理为一个公开发布就绪的 DSH Bundle：
 
-- 升级并固定兼容基线为 DSH `0.1.0-rc.8`；所有 Host 与客户端 DSH 依赖使用 `^0.1.0-rc.8` 的一致范围。
+- 固定兼容基线为 DSH `0.1.0-rc.7`；所有 Host 与客户端 DSH 依赖精确固定为 `0.1.0-rc.7`，并用 `overrides` 锁定整棵依赖树为纯 rc.7，避免预发布 caret 把传递 peer 漂移到 rc.8。
 - 在包元数据中声明根 Bundle patch，并随 npm 包发布插件入口、客户端产物、类型声明、Typert 描述、patch、许可证和必要文档。
 - 根 Bundle patch 只挂载一个 Host 插件行；Host 负责 Definition Catalog、Settings Remote、Delegate 和嵌套策略。安装不得改变用户默认 Agent Preset，也不要求复制 `custom-subagents` Preset。
 - 引入正式客户端源码与可复现构建。采用与第一方客户端包一致的 `tsdown` 工具链，生成 DSH lazy-CJS 客户端模块产物及 source map；`exports["./client"]` 指向构建产物。
 - Typert Remote contribution 在客户端源码中静态组合进同一个 `./client` bundle，客户端激活时直接 `$mount()`，卸载时执行 disposer。构建产物不得通过 package self-import 动态加载本包子路径。
 - CI、测试和 pack 前验证客户端产物可重建、未过期、不含自引用，且 npm tarball 内容与 manifest 一致。
-- 用临时 rc.8 profile 和正式 CLI 覆盖 npm/tarball 安装语义、启动、升级、卸载与清理。`dsh plugin` 会把参数原样转发给 profile 内的 pnpm，因此安装使用 `add`、卸载使用 `remove`，升级通过 pnpm 支持的再次 `add` 指定版本或 `update` 完成；测试使用本地预构建 tarball，避免依赖公开 registry。
+- 用临时 rc.7 profile 和正式 CLI 覆盖 npm/tarball 安装语义、启动、升级、卸载与清理。`dsh plugin` 会把参数原样转发给 profile 内的 pnpm，因此安装使用 `add`、卸载使用 `remove`，升级通过 pnpm 支持的再次 `add` 指定版本或 `update` 完成；测试使用本地预构建 tarball，避免依赖公开 registry。
 - README 把 `dsh plugin --profile <name> add <package-or-tarball>` 作为正常安装路径；软链和开发 profile 仅作为本仓库开发手段。
 
 ## 用户故事
@@ -50,13 +50,13 @@
 20. 作为维护者，我希望 CI 检测陈旧客户端产物，以便源码变更不会漏打包。
 21. 作为维护者，我希望 CI 检测 bundle 内的本包自引用，以便 P0 缺陷不会回归。
 22. 作为维护者，我希望 `npm pack` 的文件清单有自动断言，以便 patch、LICENSE、客户端和类型不会漏发。
-23. 作为维护者，我希望 tarball 安装测试使用干净 rc.8 profile，以便测试不受仓库软链污染。
+23. 作为维护者，我希望 tarball 安装测试使用干净 rc.7 profile，以便测试不受仓库软链污染。
 24. 作为维护者，我希望安装测试检查 `--dump-config`，以便确认 Bundle 层确实组合进 profile。
 25. 作为维护者，我希望安装测试实际启动 Host 和 Web 客户端，以便不仅验证依赖安装。
 26. 作为维护者，我希望升级测试保留已保存设置，以便升级不会丢失 Definition Catalog 或全局策略。
 27. 作为维护者，我希望卸载测试验证所有贡献清理，以便生命周期泄漏在发布前暴露。
-28. 作为维护者，我希望项目只承诺 rc.8，以便不为候选版本维护双矩阵和兼容分支。
-29. 作为维护者，我希望所有 DSH Host 和客户端 peer 范围一致指向 rc.8，以便安装器不会解析混合 RC。
+28. 作为维护者，我希望项目只承诺 rc.7，以便不为候选版本维护双矩阵和兼容分支。
+29. 作为维护者，我希望所有 DSH Host 和客户端 peer 范围一致指向 rc.7，以便安装器不会解析混合 RC。
 30. 作为维护者，我希望发布包不是 private，并携带 MIT LICENSE，以便具备公开发布条件。
 31. 作为维护者，我希望 Git 源安装有独立 prepare 构建能力或被明确标为非首选，以便用户不会安装到缺少产物的源码包。
 32. 作为维护者，我希望正常安装文档与开发挂载文档分开，以便用户不会把仓库内部脚本当作产品安装流程。
@@ -68,9 +68,9 @@
 
 ### DSH 兼容基线
 
-- 仅支持 DeepSeek Harness `0.1.0-rc.8`。Host 依赖和客户端 peer 依赖统一升级为 `^0.1.0-rc.8`；不保留 rc.7 条件分支或双版本 CI。
-- 升级后必须依据 rc.8 的公开类型和行为修正 subagent provider、工具守卫、Settings、Typert 和客户端接口，不把 rc.7 的未文档化假设继续带入。
-- rc.8 包的 peer 范围本身以 `^0.1.0-rc.8` 互相约束，项目保持同一策略。
+- 正式支持 DeepSeek Harness `0.1.0-rc.7`（npm `latest` 默认版本）。Host 依赖和客户端 peer 依赖统一精确固定为 `0.1.0-rc.7`；不保留 rc.8 条件分支或双版本 CI。
+- rc.7 各 `@deepseek-ai/dsh-*` 包之间以 `^0.1.0-rc.7` 互相声明 peer；npm 的预发布 caret 语义在 rc.8 发布后会把传递 peer 漂移到 rc.8。因此项目用 `overrides` 将整棵依赖树锁定为纯 rc.7，避免与 rc.7 宿主混装两套 DSH 运行时。
+- `0.1.0-rc.8` 目前位于 npm `next` 通道，官方安装链（`cordis-plugin-group` 静态 import 仅声明为 peer）尚未稳定。待官方修复并完成完整验证后，再以单独发行版支持 rc.8。
 
 ### Bundle 与包结构
 
@@ -120,9 +120,9 @@
 ## 测试决策
 
 - 测试只验证公开安装和运行行为，不断言 tsdown 内部插件顺序或 DSH 私有缓存。
-- 最高测试接缝是“本地 tarball → 官方 plugin CLI → 临时 rc.8 profile → dump config → 启动 Web → 使用 Settings/Delegate → 升级 → 卸载”。这是发布完成定义的权威接缝。
+- 最高测试接缝是“本地 tarball → 官方 plugin CLI → 临时 rc.7 profile → dump config → 启动 Web → 使用 Settings/Delegate → 升级 → 卸载”。这是发布完成定义的权威接缝。
 - 保留现有 unit/E2E/UI 测试作为快速反馈，但发布级测试不得使用 profile node_modules 软链、手工复制 Preset或仓库内 `.dsh-home`。
-- rc.8 升级测试覆盖全部单元、真实委派 E2E 和 UI 冒烟，确保没有混装 rc.7。
+- rc.7 测试覆盖全部单元、真实委派 E2E 和 UI 冒烟，确保没有混装 rc.8。
 - 客户端构建测试覆盖：从源码构建；产物 lazy-CJS 语法；source map；静态 Typert Remote；无 self-import；产物陈旧检查。
 - Remote 生命周期测试覆盖：挂载一次；卸载一次；HMR/重新激活无重复 namespace；mount 失败进入明确 failed 状态。
 - 包检查覆盖：`dsh.bundle.patch` 指向存在文件；patch 只插入 Host 行且不改默认 preset；tarball 含必需资产且不含开发垃圾；exports/types 均可解析。

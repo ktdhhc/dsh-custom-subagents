@@ -354,7 +354,7 @@ async function main() {
       throw new Error(`inherited code-mode child did not receive run_code: ${JSON.stringify(inheritedModeChild.toolNames)}`)
     }
     // Code presentation collapses the model-facing schema to the run_code
-    // transport (rc.8 wireSchemas), so even though the child is eligible and
+    // transport (DSH wireSchemas), so even though the child is eligible and
     // registered for delegate_agent, the presentation hides it here — this is
     // DSH's mode semantics, not the nesting policy.
     if (inheritedModeChild.toolNames.includes('delegate_agent')) {

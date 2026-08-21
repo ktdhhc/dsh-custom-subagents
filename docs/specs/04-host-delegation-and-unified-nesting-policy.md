@@ -1,5 +1,7 @@
 # Host 委派与统一嵌套策略
 
+> 版本基线:本规范描述的 DSH 运行时行为在 `0.1.0-rc.7` 上实现与验证(见 Spec 03 兼容基线)。文中 "DSH 运行时" 指当前支持版本,不承诺跨 rc 版本保持。
+
 ## 问题陈述
 
 当前 `delegate_agent` 由专用 Agent Preset 挂载，并且实现无条件跳过所有子 Agent。由此产生三类问题：
@@ -68,14 +70,14 @@
 36. 作为插件维护者，我希望发现已有同名工具时明确诊断而不是覆盖，以便与其他插件冲突可定位。
 37. 作为插件维护者，我希望全局守卫是单调拒绝，以便其他守卫无法重新放行。
 38. 作为插件维护者，我希望可见性隐藏与执行守卫使用同一策略函数，以便两层 enforcement 不漂移。
-39. 作为插件维护者，我希望 deny 只包含目标 Agent 实际可见的工具，以便 rc.8 的未知名称校验不会使 Agent 激活失败。
+39. 作为插件维护者，我希望 deny 只包含目标 Agent 实际可见的工具，以便 DSH 运行时的未知名称校验不会使 Agent 激活失败。
 40. 作为插件维护者，我希望硬深度上限既用于工具资格又传给 subagent provider，以便 UI/工具面与运行时校验一致。
 41. 作为插件维护者，我希望 Catalog 是 Delegate 的正式就绪依赖，以便 Host 激活顺序确定。
 42. 作为插件维护者，我希望策略缺字段时归一化为 false，以便存量设置兼容。
 43. 作为插件维护者，我希望设置热更新通知 Delegate 和守卫，以便在线 Agent 立即刷新。
 44. 作为插件维护者，我希望移除 Host 插件时所有 Agent 的 `delegate_agent` 和守卫被清理，以便卸载完整。
 45. 作为插件维护者，我希望 provider 已注册时不重复注册，同名不同实现时明确失败，以便 HMR 安全。
-46. 作为维护者，我希望所有行为在 rc.8 真实 Cordis 生命周期中测试，以便 fake 不掩盖作用域问题。
+46. 作为维护者，我希望所有行为在 DSH 运行时真实 Cordis 生命周期中测试，以便 fake 不掩盖作用域问题。
 47. 作为维护者，我希望根/子 Agent、开关两值和深度 0–3 形成自动矩阵，以便规则没有遗漏组合。
 48. 作为维护者，我希望三种创建工具和三种控制工具分别有自动验证，以便“创建拦截、控制放行”不会回归。
 49. 作为维护者，我希望重启测试验证策略持久化，以便设置不是仅内存状态。
@@ -87,8 +89,8 @@
 
 - Bundle patch 只挂载 Host 主插件。Host 主插件在 Definition Catalog 和所需 DSH 服务就绪后统一启用 Delegate；不再通过 `custom-subagents` Agent Preset 挂载 Delegate。
 - Delegate 将 Definition Catalog 声明为正式 Cordis inject 依赖，并补充 Context 类型扩展。P1 readiness issue 应先完成，Host 迁移复用其生命周期语义。
-- Host 监听根 Context 的 `agent/created` 与 `agent/disposed`。rc.8 Agent 注册表对所有已发布 Agent 发出 scope-filtered事件；从 root 注册的监听器可观察全局，Agent scope 监听器只观察自己。
-- Host 为每个合资格 Agent 调用该 Agent scope 的工具注册接口。rc.8 允许 scoped tool shadow global，但同一 scope 的重复名字明确抛错；注册返回精确 effect disposer。
+- Host 监听根 Context 的 `agent/created` 与 `agent/disposed`。DSH 运行时 Agent 注册表对所有已发布 Agent 发出 scope-filtered事件；从 root 注册的监听器可观察全局，Agent scope 监听器只观察自己。
+- Host 为每个合资格 Agent 调用该 Agent scope 的工具注册接口。DSH 运行时允许 scoped tool shadow global，但同一 scope 的重复名字明确抛错；注册返回精确 effect disposer。
 - Host 插件卸载时清理所有 Agent disposer、Catalog/settings/tools 监听和全局 guard。
 
 ### 同名工具冲突
@@ -100,7 +102,7 @@
 
 ### 资格矩阵
 
-- `depth = delegationDepthOf(agent)`，rc.8 取 session header 与 runtime subagentDepth 的较大值并校验非负安全整数。
+- `depth = delegationDepthOf(agent)`，DSH 运行时取 session header 与 runtime subagentDepth 的较大值并校验非负安全整数。
 - `canCreate(agent, policy) = depth === 0 || (!blockNestedDelegation && depth < HARD_MAX_DEPTH)`。
 - 根 Agent（depth 0）始终合资格；深度 1–2 在策略关闭时合资格；深度 1–3 在策略开启时均不合资格；深度 3 无论策略如何都不合资格。
 - `delegate_agent` 仅为合资格 Agent 注册。若 Agent 不合资格，移除本插件在其 scope 的注册。
@@ -110,7 +112,7 @@
 
 - 创建工具集合固定为 `delegate_agent`、`subagent`、`subagent_fork`；控制工具集合固定为 `list_agents`、`send_message`、`interrupt_agent`。
 - 对不合资格 Agent，创建工具从模型工具面隐藏。`delegate_agent` 通过不注册/注销实现；原生工具通过 Agent scope restriction deny 实现。
-- rc.8 `restrict()` 会拒绝未知名字、空 filter、scope-local名字和保留传输名，因此 deny 列表必须与 Agent 当前实际可见且可被限制的继承工具求交集。插件自己在 Agent scope 注册的 `delegate_agent` 不能依赖 restriction 隐藏，必须卸载注册。
+- DSH 运行时 `restrict()` 会拒绝未知名字、空 filter、scope-local名字和保留传输名，因此 deny 列表必须与 Agent 当前实际可见且可被限制的继承工具求交集。插件自己在 Agent scope 注册的 `delegate_agent` 不能依赖 restriction 隐藏，必须卸载注册。
 - 全局 `tools.guard()` 对三种创建工具执行同一 `canCreate` 判定。plain Host context guard 全局生效；返回字符串形成单调拒绝，其他 guard 无法重新允许。
 - guard 对已运行 Agent 即时生效，并兜底处理陈旧 schema、并发策略切换和其他插件的创建工具注册。
 - 拒绝原因区分全局策略与硬深度上限，均要求模型停止重试并向父 Agent报告限制。
@@ -120,7 +122,7 @@
 
 - `HARD_MAX_DEPTH` 保持 3，不新增用户可配置数字字段。
 - `delegate_agent` 每次 start/continuable request 均传 `maxDepth=HARD_MAX_DEPTH`；provider 必须声明 depthLimit 或在启动前明确失败。
-- 原生创建工具的最终深度校验由 rc.8 原生配置负责；官方 `tool-subagent` 默认 maxDepth 为 3。集成测试确认 profile 中原生创建工具也使用 3，不依赖仅有的 UI 隐藏。
+- 原生创建工具的最终深度校验由 DSH 运行时原生配置负责；官方 `tool-subagent` 默认 maxDepth 为 3。集成测试确认 profile 中原生创建工具也使用 3，不依赖仅有的 UI 隐藏。
 - 到达上限时工具面隐藏和 guard 拒绝是用户体验层；provider/resolveChildDepth 是最终安全边界。
 
 ### Catalog 与工具目录
@@ -147,8 +149,8 @@
 
 ## 测试决策
 
-- 测试验证公开行为和 rc.8 Cordis 生命周期，不断言私有 map 或 helper 调用。
-- 最高接缝是临时 rc.8 profile 中通过 Host Bundle 激活插件，创建根 Agent 和多层子 Agent，观察真实工具 schema、执行结果、settings 热更新和重启恢复。
+- 测试验证公开行为和 DSH 运行时 Cordis 生命周期，不断言私有 map 或 helper 调用。
+- 最高接缝是临时 DSH profile 中通过 Host Bundle 激活插件，创建根 Agent 和多层子 Agent，观察真实工具 schema、执行结果、settings 热更新和重启恢复。
 - 生命周期测试使用真实 Cordis：Delegate 先于 Catalog 挂载时等待；Catalog 提供后激活；移除后卸载；重新提供后无重复注册。
 - Agent 事件测试证明 root listener 观察根和子 Agent，并在 disposed 时清理 scoped registrations。
 - 资格矩阵覆盖：策略 false/true × depth 0/1/2/3。对每格断言三种创建工具的可见性和执行结果。
@@ -177,8 +179,8 @@
 
 ## 补充说明
 
-- rc.8 工具运行时明确规定：普通 Context 注册全局工具，Agent Context 注册作用域工具；作用域工具可 shadow 全局，但同一层重复注册失败。故 per-Agent `delegate_agent` 应注册在 Agent scope，冲突必须显式处理。
-- rc.8 restriction 只过滤继承工具，不过滤 Agent 自己 scope 注册的工具。这是为什么 `delegate_agent` 的隐藏通过 disposer 完成，而原生创建工具可用 restriction。
+- DSH 运行时工具规定：普通 Context 注册全局工具，Agent Context 注册作用域工具；作用域工具可 shadow 全局，但同一层重复注册失败。故 per-Agent `delegate_agent` 应注册在 Agent scope，冲突必须显式处理。
+- DSH 运行时 restriction 只过滤继承工具，不过滤 Agent 自己 scope 注册的工具。这是为什么 `delegate_agent` 的隐藏通过 disposer 完成，而原生创建工具可用 restriction。
 - `agent/created` 在 Agent 完成 setup 并发布后发出；同步 listener 可 veto publication。实现应保持 listener 轻量、同步建立必要 scoped policy，异步模型校验放在发布后刷新，避免把外部网络可用性变成 Agent 发布门槛。
 - 全局 guard 是最终策略兜底，但隐藏工具仍然必要：本功能的首要动机之一是阻止弱模型看到必然失败的创建路径并浪费 token。
 - 本规范取代 Spec 02 中递归自定义委派退役的决定；Spec 01/02 的定义/实例分离、限制性工具解析和 UI 设计仍继续有效。

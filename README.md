@@ -1,166 +1,104 @@
 # dsh-custom-subagents
 
-DeepSeek Harness 自定义子 Agent 定义插件：一个持久化的 Definition Catalog、一个 Settings → 子 Agent（Subagents）页面，以及模型侧的单个 `delegate_agent` 工具。
+> 为 DeepSeek Harness(DSH)提供的自定义子 Agent 插件:把常用的专业角色——比如「代码审查员」「文档撰写」「网络调研」——保存成一份可复用的**子 Agent 定义**,之后主 Agent 随时可以用一个 `delegate_agent` 工具把它们叫出来干活。
 
-仅支持 DeepSeek Harness `0.1.0-rc.8`。实现依据仓库内 `docs/specs/01-custom-subagent-definitions.md`，以及修订工具词汇、列表/编辑器与嵌套委派治理的 `docs/specs/02-subagents-settings-and-nesting-policy.md`、官方分发与客户端构建的 `docs/specs/03-official-plugin-distribution-and-client-bundle.md`、Host 委派与统一嵌套策略的 `docs/specs/04-host-delegation-and-unified-nesting-policy.md`。核心承诺：
+不需要写代码,也不需要了解 DSH 的内部机制:所有操作都在 **设置 → 子 Agent** 页面完成,创建专业子 Agent 的感觉就像填写一张简短的表单。
 
-- 每个定义只有 Name 一个可见身份；插件生成并保留稳定隐藏 id。
-- 定义是配置，实例是原生 DSH 子会话；编辑/删除定义只影响未来的委派。
-- 工具令牌是全有或全无的限制性解析，绝不授予父会话没有的工具。
-- 前端只有列表和单表单编辑器两个主视图，不暴露 provider、allow/deny、深度、后台模式等 DSH 内部概念。
-- 子 Agent 创建与控制不按定义勾选；是否禁止套娃由列表页「禁止嵌套委派」统一控制。
+## 它能做什么
+
+- **一次定义,反复使用**。为每个角色设置名称、描述、系统 Prompt、模型、上下文和工具,保存后主 Agent 可以反复委派同一个角色。
+- **用大白话配置工具**。勾选「读取文件」「搜索文件」「运行命令」「联网搜索」等能力即可,不用接触底层工具名。
+- **和 DSH 原生子 Agent 一模一样**。委派出来的实例出现在现有的子 Agent 树里,照常查看转录、继续执行、中断,行为和内置子 Agent 一致。
+- **安全边界清晰**。子 Agent 能用的工具永远不会超出主 Agent 自己有的工具;平台的安全、沙箱、审批保护也不会被自定义 Prompt 移除。
+- **改配置不影响运行中的任务**。编辑或删除定义只影响未来的委派,正在运行和已经完成的子 Agent 不受影响。
+
+## 安装要求
+
+- DeepSeek Harness `0.1.0-rc.7`(npm `latest` 默认版本)
+- Node.js 20 或更高版本
+
+> 版本说明:本项目当前正式支持 DSH `0.1.0-rc.7`(npm `latest` 默认版本)。`0.1.0-rc.8` 目前位于 npm `next` 通道,官方安装链(缺少 `cordis-plugin-group` 依赖)尚未稳定,待官方修复并完成验证后会另行支持。**npm 上已发布的 `dsh-custom-subagents@0.1.0` 仍依赖 rc.8,在 rc.7 环境下请勿直接安装,改用下方的 tarball 方式。**
 
 ## 安装
 
-通过官方 CLI 安装到某个 DSH profile（`plugin` 子命令把剩余参数转发给 pnpm）：
+> **当前建议用 tarball 安装。** npm 上已发布的 `0.1.0` 仍依赖 DSH rc.8,与 rc.7 宿主混装会出问题;含 rc.7 适配的新版本尚未发布。等新版本发布后,可直接用下方的 registry 命令。
+
+> **`web` 是什么?** 它是 DSH 的配置档案(profile)名,`dsh web` 就是 `dsh --profile web` 的别名。如果你平时用 `dsh web` 启动,这里就是 `web`;其他可用名字可在 `~/.dsh/profiles/` 目录下查看。
+
+### 从本地安装包安装(当前推荐)
 
 ```bash
-# 从 npm registry 安装
-dsh plugin --profile <name> add dsh-custom-subagents
-
-# 或安装预构建 tarball
-dsh plugin --profile <name> add ./dsh-custom-subagents-<version>.tgz
+dsh plugin --profile web add ./dsh-custom-subagents-<版本>.tgz
 ```
 
-安装后无需软链、手工 patch 或复制 Agent Preset：Bundle 的 Host 行自动挂载
-Definition Catalog、Settings 区块、Typert Remote 与 `delegate_agent`，根 Agent
-立即获得该工具，默认 Preset 不会被改写。升级沿用 pnpm 语义：
+### 从 npm registry 安装(新版本发布后可用)
 
 ```bash
-dsh plugin --profile <name> add dsh-custom-subagents@<new-version>
-# 或：dsh plugin --profile <name> update dsh-custom-subagents
+dsh plugin --profile web add dsh-custom-subagents
 ```
 
-升级保留 Definition Catalog 与「禁止嵌套委派」设置。卸载：
+安装后开箱即用:根 Agent 立刻获得 `delegate_agent` 工具,不需要手工配置、软链或复制任何文件,你的默认 Agent Preset 也不会被改动。从 Git 源安装需要额外允许包的构建脚本,建议优先使用 tarball。
 
-```bash
-dsh plugin --profile <name> remove dsh-custom-subagents
-```
+## 快速上手
 
-卸载清理全部插件贡献（settings namespace、Remote、工具、providers），不影响
-其他 profile 插件与用户覆盖。Git 源安装（`add <git-url>`）会执行包的
-`prepack` 构建脚本（`prepare` 不在包内），需 profile 显式允许构建
-（pnpm `allowBuilds`），建议优先使用 registry 或 tarball。
+1. 打开 **设置 → 子 Agent**,点击 **新建**。
+2. 填写表单:名称、描述和系统 Prompt 是必填项;模型、上下文、工具都有安全的默认值,可以先不改。
+3. 点击 **保存**,然后在对话里直接吩咐主 Agent,例如:
 
-## 架构
+   > 用「代码审查员」检查一下 `src/` 最近改动的代码。
 
-| 平面 | 模块 | 说明 |
-| --- | --- | --- |
-| Host | `lib/index.js` | 注册 `custom-subagents` settings namespace，提供共享 Definition Catalog（schema 校验、唯一名称、乐观并发），并挂载 Typert Gateway 与 Delegate |
-| Host/Client | `lib/client.js` | Settings → 子 Agent 列表和编辑器（中文 UI），通过 `ctx.settingsScope` 读写定义 |
-| Host | `lib/delegate.js` | 由 Host 主插件挂载，观察所有已发布 Agent，为每个合格 Agent 注册作用域 `delegate_agent` 工具，目录按当前会话可见工具过滤 |
-| 纯领域层 | `lib/domain.js` | 定义 schema、工具令牌映射、模式校验、委派快照、目录截断等可单测逻辑 |
-| 模式 Provider | `lib/mode-provider.js` | 需要显式挂载所选模式时（关闭工具继承，或开启继承但选择非标准模式），按模式挂载 standard/code/cordis 的 in-process 子 Agent |
+   主 Agent 会通过 `delegate_agent` 工具找到你保存的定义,创建一个对应的子 Agent 来执行任务。
 
-委派执行复用 DSH seam：
+## 表单字段说明
 
-- Fresh context → `ctx.subagents` 的 `spawn` provider（标准模式 + 继承工具时）
-- Inherit conversation → `ctx.subagents` 的 `fork` provider（标准模式 + 继承工具时）
-- 非标准模式 → 插件注册的 `custom-spawn-*` / `custom-fork-*` provider，显式挂载所选 Agent Preset
-- System prompt → child persona
-- Model = Parent Model 时不传 agentOptions；具体模型传 provider/model options
-- 自定义工具令牌 → `{ allow: [...] }` 工具过滤器；继承父工具时 → 排除创建/控制类工具的 deny 过滤器
-- 前台返回原生 Subagent 结果；后台使用 `startContinuable`，由原生 `send_message` / `interrupt_agent` 继续控制
-
-## 文件
-
-```
-lib/                  插件实现
-test/                 单元测试（catalog/resolver/delegate/client）
-scripts/mock-llm-server.mjs              端到端用 OpenAI 兼容 mock LLM
-scripts/e2e-smoke.mjs                    自动端到端冒烟测试
-scripts/install-lifecycle-smoke.mjs      官方安装/升级/卸载生命周期冒烟测试
-scripts/run-web.mjs                      DSH_HOME 隔离启动 Web
-.dsh-home/            本地挂载运行时（gitignored）
-```
-
-## 测试
-
-```bash
-npm install
-npm test          # 单元/集成测试
-npm run test:e2e     # 起临时 DSH_HOME + mock LLM，跑真实 session → delegate_agent → 子 Agent
-npm run test:install # 官方 dsh plugin CLI 安装/升级/卸载生命周期（真实 tarball）
-npm run test:ui      # 起临时 DSH_HOME + Playwright，跑 Settings → 子 Agent 真实浏览器交互
-```
-
-UI 测试环境需要先安装浏览器：
-
-```bash
-PLAYWRIGHT_BROWSERS_PATH=$PWD/.pw-browsers npx playwright install chromium
-```
-
-端到端测试会断言：根 Agent 的工具面包含 `delegate_agent`；`read/search` 子 Agent 只获得 `read/glob/grep`；`Skills` 子 Agent 只获得 `skill`；`code` 模式子 Agent 获得 `run_code`；开启工具继承时仍可选择 PTC 模式并获得 `run_code`；子 Agent 都产生带定义名称的原生 DSH 实例标签。
-
-## 开发
-
-开发时使用仓库自带的隔离运行时或软链挂载，两者都不是用户安装步骤。
-
-### 隔离 DSH_HOME
-
-`.dsh-home` 是一个可写的最小 profile（gitignored），通过
-`npm run bootstrap` 从 `dev/dsh-home-template` 生成：
-
-```bash
-npm run bootstrap
-npm run web -- --port 3081   # 访问 http://127.0.0.1:3081 → Settings → 子 Agent
-```
-
-### 软链挂载到本地 profile
-
-1. 在 `$DSH_HOME/profiles/web/node_modules/` 下建立
-   `dsh-custom-subagents -> /path/to/dsh-subagents` 软链接。
-2. 在 profile 的 `cordis.patch.yml` 中追加 Host 行：
-
-   ```yaml
-   - insert:
-       - id: custom-subagents
-         name: dsh-custom-subagents
-   ```
-
-   根 Agent 即自动获得 `delegate_agent`，无需复制或切换 Agent Preset。
-3. 重启 `dsh web`。
-
-> 插件不附带专用 Agent Preset；`delegate_agent` 完全由 Host 行提供，非标准
-> 「可用模式」由插件内部按需挂载官方 `standard` / `code` / `cordis` preset。
-
-### 构建与发布前验证
-
-```bash
-npm run build          # tsdown 构建客户端 bundle（lib/client.js）
-npm run build:watch    # 客户端 watch 构建
-npm run check:client   # 陈旧产物门禁（源码新于产物时失败）
-npm pack --dry-run     # 发布前检查 tarball 内容
-npm test && npm run test:e2e && npm run test:install && npm run test:ui
-```
-
-`prepack` 自动执行构建与陈旧检查；`files` 白名单只发布 `lib`、Bundle patch、
-LICENSE 与 README。
-
-## 工具令牌
-
-自定义网格中勾选的令牌与委派时授予的原始工具一致（`shell` 除外，按 Host 平台解析）：
-
-| 令牌 | 原始 DSH 工具 |
+| 字段 | 含义 |
 | --- | --- |
-| `read` | `read` |
-| `glob` | `glob` |
-| `grep` | `grep` |
-| `write` | `write` |
-| `edit` | `edit` |
-| `shell` | Linux/macOS `bash`；Windows `pwsh` |
-| `web_search` | `web_search` |
-| `skill` | `skill` |
+| **名称** | 角色的名字,主 Agent 靠它来认人。必须唯一。 |
+| **描述** | 写给主 Agent 看的「什么时候该用我」。例如:「在需要检查代码正确性、安全性和可维护性时使用」。 |
+| **系统 Prompt** | 角色的身份与工作方式,例如「你是一名细心的代码审查员」。DSH 的安全指令不受影响。 |
+| **模型** | 默认 **父模型**:和主 Agent 用同一个模型,无需额外配置;也可以指定 DSH 里其他已配置的模型。 |
+| **上下文来源** | **全新上下文**:子 Agent 从空白开始,互不干扰;**继承对话**:子 Agent 能看到父对话中已完成的内容,适合接着之前的讨论往下做。 |
+| **可用模式** | 标准模式始终可用(不可取消);高级用户可额外勾选 PTC 模式、创造模式。 |
+| **工具** | 二选一:**继承父 Agent 工具**(默认),或**自定义可用工具**(按需勾选下面的能力)。 |
 
-定义不存储、也不授予子 Agent 创建与控制工具（`subagent`、`subagent_fork`、`list_agents`、`send_message`、`interrupt_agent`）。旧能力 `create_subagents` 与已退役令牌 `agent_control` 在加载时丢弃。
+### 工具能力一览
 
-三种创建工具（`delegate_agent`、`subagent`、`subagent_fork`）由同一资格规则治理：根 Agent（深度 0）始终可以创建；否则只有在「禁止嵌套委派」关闭且未达到硬深度上限时才可以。Settings → 子 Agent 列表页的「禁止嵌套委派」是唯一开关（默认关闭，持久化、即时热更新）。禁止嵌套时子 Agent 看不到三种创建工具；达到硬深度上限时无论开关如何都不可创建；`list_agents` / `send_message` / `interrupt_agent` 控制工具始终不受拦截。执行时还有单调守卫兜底，拒绝原因区分策略与深度上限。
+| 勾选项 | 含义 |
+| --- | --- |
+| `read` | 读取文件 |
+| `glob` / `grep` | 查找文件、搜索文件内容 |
+| `write` / `edit` | 创建和修改文件 |
+| `Shell (bash / pwsh)` | 运行命令(Windows 上自动使用 PowerShell) |
+| `web_search` | 联网搜索 |
+| `skill` | 使用技能 |
 
-固定后端递归深度上限：`HARD_MAX_DEPTH = 3`。
+小提示:子 Agent 能用的工具永远不会超过主 Agent 自己拥有的工具;如果父会话里没有定义勾选的某个工具,委派会明确失败,而不是偷偷少给。
 
-## 模式与工具继承
+## 列表页的常用操作
 
-- `modes` 是子 Agent 的独立属性，放在配置开头：`standard` 固定启用且不可取消，可选 `code`（PTC 模式）和 `cordis`（创造模式），`minimal`（极简模式）不可选。
-- `inheritTools` 是“工具”区域的选项，默认开启，且与模式选择解耦：开启时不限制模式选择，子 Agent 在所选模式下运行，同时继承父 Agent 当前可见的常规工具；创建与控制类工具不会自动继承。
-- 关闭继承后，才可单独勾选上方令牌表中的自定义工具；前台执行使用插件注册的 `custom-spawn-*` / `custom-fork-*` provider，按所选模式挂载 `standard` / `code` / `cordis` Agent Preset。
-- 后台执行仅在标准模式时开放（沿用原生 continuable seam）；非标准模式的后台委派会明确失败，不会静默降级。
+- **禁止嵌套委派**(页面顶部的全局开关,默认关闭):开启后,子 Agent 不能再创建新的子 Agent,只有根 Agent 可以。改动即时生效,重启后保持。
+- 每行右侧的开关可以单独**启用/禁用**某个定义:被禁用的定义仍保留在列表里,但主 Agent 不会再拿它来委派。
+- 每行的 **复制** 可以基于已有定义快速创建变体,会自动给出一个不冲突的新名称。
+
+## 升级与卸载
+
+```bash
+# 升级(tarball:再次 add 新版本即可,已保存的定义和「禁止嵌套委派」设置都会保留)
+dsh plugin --profile web add ./dsh-custom-subagents-<新版本>.tgz
+
+# 卸载(清理插件产生的全部内容,不影响其他插件)
+dsh plugin --profile web remove dsh-custom-subagents
+```
+
+## 常见问题
+
+- **保存时提示「重新加载后重试」?** 页面上的数据已过期(例如另一个浏览器标签页改过配置),点击列表页的刷新入口重试即可,不需要重启 DSH。
+- **委派失败,提示某个工具不可用?** 自定义工具是「全有或全无」:父 Agent 当前会话缺少定义里勾选的某个工具时,这次委派会明确失败。
+- **后台执行不可用?** 后台运行只支持标准模式,其他模式下请使用前台委派。
+- **删除定义会破坏历史记录吗?** 不会。已创建的实例继续正常运行,删除只影响未来的委派,而且删除前会弹窗确认。
+- **改名会丢引用吗?** 不会。每个定义都有稳定的隐藏身份,改名只影响显示,不影响已保存的引用。
+- **装完发现环境里混了 rc.8 的依赖?** 通常是因为装到了 npm 上的旧版 `0.1.0`(依赖 DSH rc.8)。先用 `dsh plugin --profile web remove dsh-custom-subagents` 卸载清理,再按本文档改用 tarball 安装 rc.7 版。
+
+## 面向开发者
+
+架构、设计决策与测试说明见 [`docs/specs/`](docs/specs/) 与 [`CONTEXT.md`](CONTEXT.md)。
