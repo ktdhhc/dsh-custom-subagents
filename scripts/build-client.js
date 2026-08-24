@@ -2,9 +2,10 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { parse } from 'acorn'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { findSelfImports } from './lib/self-import.js'
 
-const root = resolve(new URL('..', import.meta.url).pathname)
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 // Derive the published lib/typert.* artifacts from the single authority in
 // src/typert before bundling the client (the bundle inlines the authority).
@@ -23,6 +24,8 @@ const root = resolve(new URL('..', import.meta.url).pathname)
 const result = spawnSync('npx', ['tsdown', '--config', 'tsdown.config.mjs'], {
   cwd: root,
   stdio: 'inherit',
+  // Windows cannot exec the npx shim directly; it needs a shell.
+  shell: process.platform === 'win32',
 })
 if (result.status !== 0) {
   console.error('client bundle build failed')

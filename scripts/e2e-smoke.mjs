@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
@@ -11,16 +11,15 @@ const DEFINITION_ID = '11111111-1111-4111-8111-111111111111'
 const DEFINITION_2_ID = '22222222-2222-4222-8222-222222222222'
 
 function dshBin() {
-  const tryRequire = (path) => {
-    try { return readFileSync(resolve(path), 'utf8') } catch { return null }
-  }
-  const npxRoot = resolve('/home/kaho/.npm/_npx')
+  const npxRoot = join(homedir(), '.npm/_npx')
   if (existsSync(npxRoot)) {
     for (const entry of readdirSync(npxRoot)) {
       const candidate = join(npxRoot, entry, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
       if (existsSync(candidate)) return candidate
     }
   }
+  const local = join(ROOT, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+  if (existsSync(local)) return local
   throw new Error('cannot locate @deepseek-ai/dsh/lib/bin.js')
 }
 
@@ -199,7 +198,9 @@ async function main() {
     if (JSON.stringify(childTools) !== JSON.stringify(expected)) {
       throw new Error(`restrictive child tools mismatch: ${JSON.stringify(childRequest.toolNames)}`)
     }
-    if (childRequest.toolNames.some((name) => ['write', 'edit', 'bash', 'web_search', 'subagent'].includes(name))) {
+    // The host resolves the `shell` token to pwsh on Windows and bash elsewhere.
+    const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash'
+    if (childRequest.toolNames.some((name) => ['write', 'edit', shellTool, 'web_search', 'subagent'].includes(name))) {
       throw new Error('child received tools outside its selected tool tokens')
     }
 

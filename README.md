@@ -14,10 +14,10 @@
 
 ## 安装要求
 
-- DeepSeek Harness `0.1.0-rc.7`(npm `latest` 默认版本)
+- DeepSeek Harness `0.1.0-rc.7`(请显式指定版本;npm `latest` 可能已指向更新的 RC)
 - Node.js 20 或更高版本
 
-> 版本说明:本项目当前正式支持 DSH `0.1.0-rc.7`(npm `latest` 默认版本)。`0.1.0-rc.8` 目前位于 npm `next` 通道,官方安装链(缺少 `cordis-plugin-group` 依赖)尚未稳定,待官方修复并完成验证后会另行支持。**npm 上已发布的 `dsh-custom-subagents@0.1.0` 仍依赖 rc.8,在 rc.7 环境下请勿直接安装,改用下方的 tarball 方式。**
+> 版本说明:本项目当前正式支持 DSH `0.1.0-rc.7`。`0.1.0-rc.8` / `0.1.1-rc.1` 目前尚未作为本插件的兼容基线。启动请钉死版本,例如 `npx --no-install @deepseek-ai/dsh@0.1.0-rc.7 web`,不要写无版本的 `npx @deepseek-ai/dsh`(会跟随 latest)。**npm 上已发布的 `dsh-custom-subagents@0.1.0` 仍依赖 rc.8,在 rc.7 环境下请勿直接安装,改用下方的 tarball 方式。**
 
 ## 安装
 
@@ -97,6 +97,8 @@ dsh plugin --profile web remove dsh-custom-subagents
 - **后台执行不可用?** 后台运行只支持标准模式,其他模式下请使用前台委派。
 - **删除定义会破坏历史记录吗?** 不会。已创建的实例继续正常运行,删除只影响未来的委派,而且删除前会弹窗确认。
 - **改名会丢引用吗?** 不会。每个定义都有稳定的隐藏身份,改名只影响显示,不影响已保存的引用。
+- **工具调用全部失败,提示 `Cannot read properties of undefined (reading 'prepare')`?** 这是 DSH 的已知问题:插件若把 `@deepseek-ai/dsh-tools` 写成普通 dependency,`dsh plugin add` 会在 profile 里再装一份,调度器 Symbol 对不上。`0.1.2` 起 Host 包已改为 peerDependency。若已装过旧版,先 `dsh plugin --profile web remove dsh-custom-subagents`,再按本文档用新 tarball 重装;已经炸过的会话请新开,不要接着聊。
+- **`dsh web` 报 `npx canceled due to missing packages`?** 你的 `dsh` 别名多半是 `npx --no-install @deepseek-ai/dsh` 且没有钉版本。npx 会去拉 latest(例如 `0.1.1-rc.1`),缓存里没有就会拒绝安装。改成 `npx --no-install @deepseek-ai/dsh@0.1.0-rc.7`。
 - **装完发现环境里混了 rc.8 的依赖?** 通常是因为装到了 npm 上的旧版 `0.1.0`(依赖 DSH rc.8)。先用 `dsh plugin --profile web remove dsh-custom-subagents` 卸载清理,再按本文档改用 tarball 安装 rc.7 版。
 
 ## 面向开发者

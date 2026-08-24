@@ -2,8 +2,9 @@ import { readFileSync, rmSync, copyFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = resolve(new URL('..', import.meta.url).pathname)
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const artifact = resolve(ROOT, 'lib/client.js')
 
 // Derive the published lib/typert.* artifacts from the authority so a source
@@ -31,6 +32,8 @@ const before = readFileSync(artifact, 'utf8')
 const result = spawnSync('npx', ['tsdown', '--config', 'tsdown.config.mjs'], {
   cwd: ROOT,
   encoding: 'utf8',
+  // Windows cannot exec the npx shim directly; it needs a shell.
+  shell: process.platform === 'win32',
 })
 if (result.status !== 0) {
   copyFileSync(backup, artifact)

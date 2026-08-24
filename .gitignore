@@ -38,4 +38,7 @@ coverage/
 .nyc_output/
 dist/
 
+# Packed tarballs (publish artifacts, not source)
+*.tgz
+
 sessions/

@@ -18,6 +18,7 @@
 把项目整理为一个公开发布就绪的 DSH Bundle：
 
 - 固定兼容基线为 DSH `0.1.0-rc.7`；所有 Host 与客户端 DSH 依赖精确固定为 `0.1.0-rc.7`，并用 `overrides` 锁定整棵依赖树为纯 rc.7，避免预发布 caret 把传递 peer 漂移到 rc.8。
+- Host 运行时包(`@deepseek-ai/dsh-tools`、`dsh-agent`、`cordis` 等)必须是 **peerDependency + devDependency**,不得写入 `dependencies`。DSH profile 的 pnpm 配置是 `autoInstallPeers: false`;写成普通 dependency 会在 profile 里再装一份 `dsh-tools`,把 `TOOL_RUNTIME_SCHEDULER` 拆成两个 Symbol,导致所有工具调用报 `Cannot read properties of undefined (reading 'prepare')`。客户端 DSH 包继续作为 optional peer。`zod` 由本包自带,不属于 Host 运行时。
 - 在包元数据中声明根 Bundle patch，并随 npm 包发布插件入口、客户端产物、类型声明、Typert 描述、patch、许可证和必要文档。
 - 根 Bundle patch 只挂载一个 Host 插件行；Host 负责 Definition Catalog、Settings Remote、Delegate 和嵌套策略。安装不得改变用户默认 Agent Preset，也不要求复制 `custom-subagents` Preset。
 - 引入正式客户端源码与可复现构建。采用与第一方客户端包一致的 `tsdown` 工具链，生成 DSH lazy-CJS 客户端模块产物及 source map；`exports["./client"]` 指向构建产物。

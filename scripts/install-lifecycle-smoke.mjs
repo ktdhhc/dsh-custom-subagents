@@ -32,9 +32,10 @@ function dshBin() {
   }
   const local = join(ROOT, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   if (existsSync(local)) return local
-  const which = spawnSync('which', ['dsh'], { encoding: 'utf8' })
-  if (which.status === 0 && which.stdout.trim()) {
-    const globalBin = resolve(which.stdout.trim())
+  // `where` on Windows, `which` elsewhere; both print one path per line.
+  const lookup = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], { encoding: 'utf8' })
+  if (lookup.status === 0 && lookup.stdout.trim()) {
+    const globalBin = resolve(lookup.stdout.trim().split(/\r?\n/)[0])
     if (existsSync(globalBin)) return globalBin
   }
   throw new Error(
@@ -216,6 +217,10 @@ async function main() {
     }
     if (existsSync(join(home, '.agent-presets/custom-subagents'))) {
       throw new Error('install created a preset copy')
+    }
+    const profileTools = join(home, 'profiles/web/node_modules/@deepseek-ai/dsh-tools')
+    if (existsSync(profileTools)) {
+      throw new Error('install materialized a second @deepseek-ai/dsh-tools copy in the profile')
     }
     const dump1 = run(process.execPath, [dshBin(), '--profile', 'web', '--dump-config'], {
       env: { ...process.env, DSH_HOME: home },

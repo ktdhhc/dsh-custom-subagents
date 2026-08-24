@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
@@ -11,13 +11,15 @@ const BROWSERS = join(ROOT, '.pw-browsers')
 const CHROME_LIBS = join(ROOT, '.chrome-libs/usr/lib/x86_64-linux-gnu')
 
 function dshBin() {
-  const npxRoot = resolve('/home/kaho/.npm/_npx')
+  const npxRoot = join(homedir(), '.npm/_npx')
   if (existsSync(npxRoot)) {
     for (const entry of readdirSync(npxRoot)) {
       const candidate = join(npxRoot, entry, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
       if (existsSync(candidate)) return candidate
     }
   }
+  const local = join(ROOT, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
+  if (existsSync(local)) return local
   throw new Error('cannot locate @deepseek-ai/dsh/lib/bin.js')
 }
 

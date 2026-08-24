@@ -25,8 +25,9 @@ function dshBin() {
   }
   const local = resolve(ROOT, 'node_modules/@deepseek-ai/dsh/lib/bin.js')
   if (existsSync(local)) return local
-  const which = spawnSync('which', ['dsh'], { encoding: 'utf8' })
-  if (which.status === 0 && which.stdout.trim()) return which.stdout.trim()
+  // `where` on Windows, `which` elsewhere.
+  const lookup = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['dsh'], { encoding: 'utf8' })
+  if (lookup.status === 0 && lookup.stdout.trim()) return lookup.stdout.trim().split(/\r?\n/)[0]
   throw new Error('dsh CLI not found; install @deepseek-ai/dsh')
 }
 
