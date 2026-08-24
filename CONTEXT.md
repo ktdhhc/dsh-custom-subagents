@@ -40,6 +40,10 @@
 
 发起委派的父 Agent 当前使用的模型路由。选择“使用父模型”的子 Agent 定义会在创建实例时继承该路由。
 
+## 预置子 Agent（Preset Subagent）
+
+插件内置、首次启动自动播种的子 Agent 定义，当前仅 Explorer（只读探索，`read`/`glob`/`grep`）。定义携带持久化标记 `presetId`，只承认已知值。预置可编辑、可停用、可复制，但不可删除：Host 目录 replace 是权威防线（现存预置缺失即拒绝），客户端隐藏删除入口。播种幂等且只追加：已存在的预置（含用户改动与停用状态）不覆盖，与用户定义同名时让位；预置内容升级不推送。
+
 ## DSH 未文档化接缝依赖（0.1.1-rc.2）
 
 本插件依赖 `@deepseek-ai/dsh-subagent` 与 `@deepseek-ai/dsh-agent` 中部分未进入
