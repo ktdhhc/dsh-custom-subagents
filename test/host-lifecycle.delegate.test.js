@@ -284,6 +284,7 @@ test('04-04: an online depth-1 child hot-updates when the policy flips, without 
   const { agent, registered } = makeAgentContext(ctx, 'agent-1', 1)
   ctx.emit('agent/created', { agent })
   assert.deepEqual(registered, ['delegate_agent'])
+  const definitionsBefore = ctx.get('subagentDefinitions').list()
 
   await settings.update('custom-subagents', { blockNestedDelegation: true })
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -293,6 +294,91 @@ test('04-04: an online depth-1 child hot-updates when the policy flips, without 
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.deepEqual(registered, ['delegate_agent'], 'delegate_agent restored after the flip back')
 
-  // The flips never disposed or re-created any subagent instance.
-  assert.deepEqual(ctx.get('subagentDefinitions').list(), [])
+  // The flips never disposed or re-created any subagent instance: the catalog
+  // still holds exactly the seeded Explorer, untouched.
+  assert.deepEqual(ctx.get('subagentDefinitions').list(), definitionsBefore)
+})
+
+test('preset 01: a fresh Host seeds exactly one Explorer preset definition', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  await ctx.plugin(hostPlugin)
+
+  const definitions = ctx.get('subagentDefinitions').list()
+  assert.equal(definitions.length, 1)
+  const explorer = definitions[0]
+  assert.equal(explorer.presetId, 'explorer')
+  assert.equal(explorer.name, 'Explorer')
+  assert.deepEqual(explorer.tools, ['read', 'glob', 'grep'])
+  assert.deepEqual(explorer.model, { kind: 'parent' })
+  assert.equal(explorer.context, 'fresh')
+  assert.deepEqual(explorer.modes, ['standard'])
+  assert.equal(explorer.inheritTools, false)
+  assert.equal(explorer.enabled, true)
+})
+
+test('preset 02: restarting over the seeded value does not duplicate the preset', async () => {
+  const settings = makeSettings()
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', settings)
+  await ctx.plugin(hostPlugin)
+  assert.equal(ctx.get('subagentDefinitions').list().length, 1)
+
+  // Restart over the persisted value: seeding must not re-add the Explorer.
+  const restarted = makeSettings({ ...settings.describe()[0].value })
+  const ctx2 = new Context()
+  await ctx2.plugin(() => {})
+  installBaseServices(ctx2)
+  ctx2.provide('settings', restarted)
+  await ctx2.plugin(hostPlugin)
+  assert.equal(ctx2.get('subagentDefinitions').list().length, 1)
+})
+
+test('preset 03: a manually removed preset is restored on the next start', async () => {
+  // Storage was tampered with: the seeded Explorer is gone. A fresh Host over
+  // this value must re-seed it.
+  const restarted = makeSettings({ schemaVersion: 1, definitions: [], blockNestedDelegation: false })
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', restarted)
+  await ctx.plugin(hostPlugin)
+
+  const definitions = ctx.get('subagentDefinitions').list()
+  assert.equal(definitions.length, 1)
+  assert.equal(definitions[0].presetId, 'explorer')
+})
+
+test('preset 04: user edits and a disabled state on a preset survive a restart untouched', async () => {
+  const customized = {
+    id: 'cached-explorer-id',
+    presetId: 'explorer',
+    name: 'Explorer',
+    description: '用户改过的描述',
+    systemPrompt: '用户改过的系统提示',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    tools: ['read'],
+    modes: ['standard'],
+    inheritTools: false,
+    enabled: false,
+  }
+  const restarted = makeSettings({ schemaVersion: 1, definitions: [customized], blockNestedDelegation: false })
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', restarted)
+  await ctx.plugin(hostPlugin)
+
+  const definitions = ctx.get('subagentDefinitions').list()
+  assert.equal(definitions.length, 1)
+  assert.equal(definitions[0].id, 'cached-explorer-id')
+  assert.equal(definitions[0].systemPrompt, '用户改过的系统提示')
+  assert.deepEqual(definitions[0].tools, ['read'])
+  assert.equal(definitions[0].enabled, false, 'seeding must not re-enable a disabled preset')
 })

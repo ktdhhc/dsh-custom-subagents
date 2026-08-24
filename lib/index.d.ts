@@ -3,6 +3,7 @@ import type { SettingsScope } from '@deepseek-ai/dsh-settings'
 
 export interface SubagentDefinition {
   id: string
+  presetId?: string
   name: string
   description: string
   systemPrompt: string

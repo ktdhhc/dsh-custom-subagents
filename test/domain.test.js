@@ -23,6 +23,9 @@ import {
   isDefinitionEnabled,
   applyNestedDelegationPolicyToToolFilter,
   filterDelegationDefinitions,
+  PRESET_DEFINITIONS,
+  addMissingPresets,
+  describeCatalog,
 } from '../lib/domain.js'
 
 const baseInput = () => ({
@@ -343,4 +346,48 @@ test('renderCatalogDirectory ordering is name-sorted', () => {
     { id: 'a', name: 'Alpha', description: 'a' },
   ])
   assert.ok(dir.text.indexOf('Alpha') < dir.text.indexOf('Zeta'))
+})
+
+test('decodePersistedDefinition keeps a known presetId and drops unknown preset values', () => {
+  const base = { id: 'x', name: 'N', description: 'd', systemPrompt: 'p' }
+  const known = decodePersistedDefinition({ ...base, presetId: 'explorer' })
+  assert.equal(known.presetId, 'explorer')
+
+  const unknown = decodePersistedDefinition({ ...base, presetId: 'self-made-id' })
+  assert.equal(unknown.presetId, undefined)
+})
+
+test('addMissingPresets adds only absent presets and mints fresh ids', () => {
+  const seeded = decodePersistedDefinition({ ...PRESET_DEFINITIONS[0], id: 'existing-explorer' })
+  const empty = addMissingPresets([])
+  assert.equal(empty.added.length, 1)
+  assert.equal(empty.added[0].presetId, 'explorer')
+  assert.ok(empty.added[0].id)
+  assert.equal(empty.definitions.length, 1)
+
+  const alreadySeeded = addMissingPresets([seeded])
+  assert.deepEqual(alreadySeeded.added, [])
+  assert.equal(alreadySeeded.definitions.length, 1)
+  assert.equal(alreadySeeded.definitions[0].id, 'existing-explorer')
+})
+
+test('addMissingPresets skips a preset whose display name a user definition already uses', () => {
+  const userExplorer = decodePersistedDefinition({
+    id: 'user-entry', name: 'Explorer', description: 'd', systemPrompt: 'p',
+  })
+  const merged = addMissingPresets([userExplorer])
+  assert.deepEqual(merged.added, [])
+  assert.equal(merged.definitions.length, 1)
+  assert.equal(merged.definitions[0].id, 'user-entry')
+})
+
+test('describeCatalog returns the revision and raw definitions of the settings entry', () => {
+  const settings = {
+    describe: () => [
+      { ns: 'other-namespace', revision: 7, value: { definitions: [] } },
+      { ns: 'custom-subagents', revision: 3, value: { definitions: [{ id: 'raw' }], blockNestedDelegation: true } },
+    ],
+  }
+  assert.deepEqual(describeCatalog(settings), { revision: 3, definitions: [{ id: 'raw' }] })
+  assert.deepEqual(describeCatalog({ describe: () => [] }), { revision: 0, definitions: [] })
 })
