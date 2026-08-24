@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Unit tests, client build and the pack contract must pass on both
+  # platforms. This is the cross-platform regression gate: it catches
+  # path/shell/fs issues like the npx-shim and tar-binary problems that were
+  # fixed for native Windows.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build client bundle
+        run: npm run build
+
+      - name: Staleness gate
+        run: npm run check:client
+
+      - name: Pack contract
+        run: npm pack --dry-run
+
+  # Full DSH integration (real CLI install lifecycle + real delegation with a
+  # mock LLM) needs the npx-cached full CLI bundle and only passes on Linux.
+  # Native Windows boot of `dsh web` hits DSH's own EADDRINUSE/loader limits,
+  # so e2e stays on ubuntu; the plugin's Windows story is covered by the unit
+  # and build matrix above.
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install lifecycle smoke
+        run: npm run test:install
+
+      - name: Real delegation e2e
+        run: npm run test:e2e

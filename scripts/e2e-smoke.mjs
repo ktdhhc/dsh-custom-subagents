@@ -83,7 +83,8 @@ async function main() {
   writeFileSync(join(profileDir, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
   writeFileSync(join(profileDir, 'cordis.patch.yml'), `- insert:\n    - id: custom-subagents\n      name: dsh-custom-subagents\n`)
   mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
-  symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), 'dir')
+  // Junction on Windows needs no admin/developer-mode; symlink would EPERM.
+  symlinkSync(ROOT, join(profileDir, 'node_modules/dsh-custom-subagents'), process.platform === 'win32' ? 'junction' : 'dir')
 
   writeFileSync(join(home, 'settings.yaml'), JSON.stringify({
     'custom-subagents': {

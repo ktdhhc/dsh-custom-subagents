@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -162,7 +162,8 @@ test('every declared export actually resolves when imported (Spec 03-06 / review
     }
     // A real dynamic import must succeed — file existence is not enough
     // (a derived entry can import a sibling that does not exist in lib/).
-    const module = await import(target)
+    // pathToFileURL keeps Windows absolute paths a valid file:// URL.
+    const module = await import(pathToFileURL(target).href)
     assert.ok(module !== undefined, `export ${subpath} -> ${candidate} must import successfully`)
   }
 })
