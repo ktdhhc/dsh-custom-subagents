@@ -20,12 +20,13 @@ const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 // Real client build: bundle src/client into the lazy-CJS loader artifact at
 // lib/client.js. tsdown keeps `react` and the DSH client packages external
 // (provided by the DSH module graph) and inlines the Typert Remote
-// contribution, so the artifact never self-imports this package.
-const result = spawnSync('npx', ['tsdown', '--config', 'tsdown.config.mjs'], {
+// contribution, so the artifact never self-imports this package. We invoke
+// tsdown's run entry directly with the current Node executable so the build
+// works on every platform without an npx shim (Windows has no npx binary).
+const tsdownRun = resolve(root, 'node_modules/tsdown/dist/run.mjs')
+const result = spawnSync(process.execPath, [tsdownRun, '--config', 'tsdown.config.mjs'], {
   cwd: root,
   stdio: 'inherit',
-  // Windows cannot exec the npx shim directly; it needs a shell.
-  shell: process.platform === 'win32',
 })
 if (result.status !== 0) {
   console.error('client bundle build failed')

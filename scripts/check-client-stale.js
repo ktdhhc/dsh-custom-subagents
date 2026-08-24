@@ -29,11 +29,9 @@ if (!existsSync(artifact)) {
 const backup = `${artifact}.stale-backup`
 copyFileSync(artifact, backup)
 const before = readFileSync(artifact, 'utf8')
-const result = spawnSync('npx', ['tsdown', '--config', 'tsdown.config.mjs'], {
+const result = spawnSync(process.execPath, [resolve(ROOT, 'node_modules/tsdown/dist/run.mjs'), '--config', 'tsdown.config.mjs'], {
   cwd: ROOT,
   encoding: 'utf8',
-  // Windows cannot exec the npx shim directly; it needs a shell.
-  shell: process.platform === 'win32',
 })
 if (result.status !== 0) {
   copyFileSync(backup, artifact)
