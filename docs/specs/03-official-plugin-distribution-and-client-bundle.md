@@ -17,7 +17,7 @@
 
 把项目整理为一个公开发布就绪的 DSH Bundle：
 
-- 固定兼容基线为 DSH `0.1.1-rc.2`；所有 Host 与客户端 DSH 依赖精确固定为 `0.1.1-rc.2`，并用 `overrides` 锁定整棵依赖树为纯 rc.2，避免预发布 caret 把传递 peer 漂移到 rc.8。
+- 兼容基线为 DSH `0.1.1-rc.2`；Host 与客户端 DSH 依赖使用宽松范围 `>=0.1.1-rc.2 <0.2.0-0`，让插件跟随 DSH 后续 RC，避免每次 DSH 发新版都需手动适配。不维护 rc.7/rc.8 双版本矩阵。
 - Host 运行时包(`@deepseek-ai/dsh-tools`、`dsh-agent`、`cordis` 等)必须是 **peerDependency + devDependency**,不得写入 `dependencies`。DSH profile 的 pnpm 配置是 `autoInstallPeers: false`;写成普通 dependency 会在 profile 里再装一份 `dsh-tools`,把 `TOOL_RUNTIME_SCHEDULER` 拆成两个 Symbol,导致所有工具调用报 `Cannot read properties of undefined (reading 'prepare')`。客户端 DSH 包继续作为 optional peer。`zod` 由本包自带,不属于 Host 运行时。
 - 在包元数据中声明根 Bundle patch，并随 npm 包发布插件入口、客户端产物、类型声明、Typert 描述、patch、许可证和必要文档。
 - 根 Bundle patch 只挂载一个 Host 插件行；Host 负责 Definition Catalog、Settings Remote、Delegate 和嵌套策略。安装不得改变用户默认 Agent Preset，也不要求复制 `custom-subagents` Preset。
@@ -69,8 +69,8 @@
 
 ### DSH 兼容基线
 
-- 正式支持 DeepSeek Harness `0.1.1-rc.2`（npm `latest` 默认版本）。Host 依赖和客户端 peer 依赖统一精确固定为 `0.1.1-rc.2`；不保留 rc.8 条件分支或双版本 CI。
-- rc.2 各 `@deepseek-ai/dsh-*` 包之间以 `^0.1.1-rc.2` 互相声明 peer；npm 的预发布 caret 语义在 rc.8 发布后会把传递 peer 漂移到 rc.8。因此项目用 `overrides` 将整棵依赖树锁定为纯 rc.2，避免与 rc.2 宿主混装两套 DSH 运行时。
+- 正式支持 DeepSeek Harness `0.1.1-rc.2`（npm `latest` 默认版本）。Host 依赖和客户端 peer 依赖使用宽松范围 `>=0.1.1-rc.2 <0.2.0-0`；不保留 rc.8 条件分支或双版本 CI。
+- 不声明 `overrides`：传递依赖跟随 CLI 实际版本，避免与宿主混装两套 DSH 运行时。若未来某 RC 出现 API 破坏，再按需收紧 peer 范围或恢复 overrides。
 - `0.1.0-rc.8` 目前位于 npm `next` 通道，官方安装链（`cordis-plugin-group` 静态 import 仅声明为 peer）尚未稳定。待官方修复并完成完整验证后，再以单独发行版支持 rc.8。
 
 ### Bundle 与包结构
