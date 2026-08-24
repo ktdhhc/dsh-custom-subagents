@@ -14,30 +14,28 @@
 
 ## 安装要求
 
-- DeepSeek Harness `0.1.0-rc.7`(请显式指定版本;npm `latest` 可能已指向更新的 RC)
+- DeepSeek Harness `0.1.1-rc.2`(当前 npm `latest`)
 - Node.js 20 或更高版本
 
-> 版本说明:本项目当前正式支持 DSH `0.1.0-rc.7`。`0.1.0-rc.8` / `0.1.1-rc.1` 目前尚未作为本插件的兼容基线。启动请钉死版本,例如 `npx --no-install @deepseek-ai/dsh@0.1.0-rc.7 web`,不要写无版本的 `npx @deepseek-ai/dsh`(会跟随 latest)。**npm 上已发布的 `dsh-custom-subagents@0.1.0` 仍依赖 rc.8,在 rc.7 环境下请勿直接安装,改用下方的 tarball 方式。**
+> 版本说明:本项目当前正式支持 DSH `0.1.1-rc.2`(npm `latest` 默认版本)。直接用 `npx @deepseek-ai/dsh web` 启动即可,无需钉版本。DSH 处于快速迭代的开发预览期,发布新版后本插件会跟随适配;在适配完成前,若你使用更新的 DSH 版本,请留意插件与宿主版本的一致性。
 
 ## 安装
 
-> **当前建议用 tarball 安装。** npm 上已发布的 `0.1.0` 仍依赖 DSH rc.8,与 rc.7 宿主混装会出问题;含 rc.7 适配的新版本尚未发布。等新版本发布后,可直接用下方的 registry 命令。
-
-> **`web` 是什么?** 它是 DSH 的配置档案(profile)名,`dsh web` 就是 `dsh --profile web` 的别名。如果你平时用 `dsh web` 启动,这里就是 `web`;其他可用名字可在 `~/.dsh/profiles/` 目录下查看。
-
-### 从本地安装包安装(当前推荐)
-
-```bash
-dsh plugin --profile web add ./dsh-custom-subagents-<版本>.tgz
-```
-
-### 从 npm registry 安装(新版本发布后可用)
+> 通过官方 CLI 安装(把 `web` 换成你的 profile 名,通常就是 `web`)。
 
 ```bash
 dsh plugin --profile web add dsh-custom-subagents
 ```
 
-安装后开箱即用:根 Agent 立刻获得 `delegate_agent` 工具,不需要手工配置、软链或复制任何文件,你的默认 Agent Preset 也不会被改动。从 Git 源安装需要额外允许包的构建脚本,建议优先使用 tarball。
+> **`web` 是什么?** 它是 DSH 的配置档案(profile)名,`dsh web` 就是 `dsh --profile web` 的别名。如果你平时用 `dsh web` 启动,这里就是 `web`;其他可用名字可在 `~/.dsh/profiles/` 目录下查看。
+
+也可以从本地安装包(tarball)安装:
+
+```bash
+dsh plugin --profile web add ./dsh-custom-subagents-<版本>.tgz
+```
+
+安装后开箱即用:根 Agent 立刻获得 `delegate_agent` 工具,不需要手工配置、软链或复制任何文件,你的默认 Agent Preset 也不会被改动。从 Git 源安装需要额外允许包的构建脚本,建议优先使用 registry 或 tarball。
 
 ## 快速上手
 
@@ -83,8 +81,8 @@ dsh plugin --profile web add dsh-custom-subagents
 ## 升级与卸载
 
 ```bash
-# 升级(tarball:再次 add 新版本即可,已保存的定义和「禁止嵌套委派」设置都会保留)
-dsh plugin --profile web add ./dsh-custom-subagents-<新版本>.tgz
+# 升级(指定新版本即可,已保存的定义和「禁止嵌套委派」设置都会保留)
+dsh plugin --profile web add dsh-custom-subagents@<新版本>
 
 # 卸载(清理插件产生的全部内容,不影响其他插件)
 dsh plugin --profile web remove dsh-custom-subagents
@@ -97,9 +95,9 @@ dsh plugin --profile web remove dsh-custom-subagents
 - **后台执行不可用?** 后台运行只支持标准模式,其他模式下请使用前台委派。
 - **删除定义会破坏历史记录吗?** 不会。已创建的实例继续正常运行,删除只影响未来的委派,而且删除前会弹窗确认。
 - **改名会丢引用吗?** 不会。每个定义都有稳定的隐藏身份,改名只影响显示,不影响已保存的引用。
-- **工具调用全部失败,提示 `Cannot read properties of undefined (reading 'prepare')`?** 这是 DSH 的已知问题:插件若把 `@deepseek-ai/dsh-tools` 写成普通 dependency,`dsh plugin add` 会在 profile 里再装一份,调度器 Symbol 对不上。`0.1.2` 起 Host 包已改为 peerDependency。若已装过旧版,先 `dsh plugin --profile web remove dsh-custom-subagents`,再按本文档用新 tarball 重装;已经炸过的会话请新开,不要接着聊。
-- **`dsh web` 报 `npx canceled due to missing packages`?** 你的 `dsh` 别名多半是 `npx --no-install @deepseek-ai/dsh` 且没有钉版本。npx 会去拉 latest(例如 `0.1.1-rc.1`),缓存里没有就会拒绝安装。改成 `npx --no-install @deepseek-ai/dsh@0.1.0-rc.7`。
-- **装完发现环境里混了 rc.8 的依赖?** 通常是因为装到了 npm 上的旧版 `0.1.0`(依赖 DSH rc.8)。先用 `dsh plugin --profile web remove dsh-custom-subagents` 卸载清理,再按本文档改用 tarball 安装 rc.7 版。
+- **工具调用全部失败,提示 `Cannot read properties of undefined (reading 'prepare')`?** 这是 DSH 的已知问题:插件若把 `@deepseek-ai/dsh-tools` 写成普通 dependency,`dsh plugin add` 会在 profile 里再装一份,调度器 Symbol 对不上。当前版本 Host 包已改为 peerDependency,不会再触发。若你从旧版升级遇到,先 `dsh plugin --profile web remove dsh-custom-subagents`,再重新安装;已经炸过的会话请新开,不要接着聊。
+- **`dsh web` 报 `npx canceled due to missing packages`?** 你的 `dsh` 别名多半是 `npx --no-install @deepseek-ai/dsh` 且本地 npx 缓存里没有对应版本。改用 `npx @deepseek-ai/dsh web`(不带 `--no-install`,让 npx 从 registry 拉取),或先执行 `npx @deepseek-ai/dsh@0.1.1-rc.2 --version` 拉一次缓存。
+- **装完发现环境里混了不同 RC 的依赖?** 插件与 DSH 宿主必须同版本(当前都是 `0.1.1-rc.2`)。若混装(例如插件还是旧版依赖),先 `dsh plugin --profile web remove dsh-custom-subagents` 卸载清理,再重新安装当前版本。
 
 ## 面向开发者
 
