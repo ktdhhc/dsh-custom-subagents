@@ -52,6 +52,30 @@ function reactMock() {
   }
 }
 
+/**
+ * Stateful React mock: useState keeps per-render-slot state across renders so
+ * a component can be driven through view transitions (open editor, save...).
+ * Reset the hook cursor with `__reset()` before each render.
+ */
+function statefulReactMock() {
+  const slots = []
+  let cursor = 0
+  const hooks = {
+    createElement: (...args) => ({ type: 'react-element', args }),
+    useEffect: () => {},
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    useState(initial) {
+      const index = cursor++
+      if (slots[index] === undefined) slots[index] = initial
+      const set = (value) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value }
+      return [slots[index], set]
+    },
+    __reset() { cursor = 0 },
+    __slots() { return slots },
+  }
+  return hooks
+}
+
 function makeSlots() {
   return {
     registered: [],
@@ -60,12 +84,12 @@ function makeSlots() {
   }
 }
 
-function makeScope() {
+function makeScope(definitions = []) {
   return {
     bind(spec) {
       return {
         spec,
-        getSnapshot: () => ({ status: 'ready', value: { definitions: [] }, revision: 0, writable: true, mode: 'host' }),
+        getSnapshot: () => ({ status: 'ready', value: { definitions }, revision: 0, writable: true, mode: 'host' }),
         subscribe: () => () => {},
         set: async () => {},
       }
@@ -89,20 +113,122 @@ function makeApi(settingsMutateImpl) {
   }
 }
 
-function makeCatalogRemote() {
+function makeCatalogRemote(definitions = []) {
   const replaceCalls = []
   return {
     replaceCalls,
     api: {
       async list() {
-        return { ok: true, value: { definitions: [], revision: 0, recoveryNotice: null, blockNestedDelegation: false } }
+        return { ok: true, value: { definitions, revision: 0, recoveryNotice: null, blockNestedDelegation: false } }
       },
-      async replace(definitions, expectedRevision) {
-        replaceCalls.push({ definitions, expectedRevision })
-        return { ok: true, value: { definitions, revision: 1 } }
+      // The real wire contract: the client calls service.replace({ definitions, expectedRevision }).
+      async replace(request) {
+        const { definitions: next, expectedRevision } = request ?? {}
+        replaceCalls.push({ definitions: next, expectedRevision })
+        return { ok: true, value: { definitions: next, revision: 1 } }
       },
     },
   }
+}
+
+/** A mounted-Catalog ctx, following the Spec03-03 harness pattern. */
+function makeMountedCtx({ api, catalog, scope, slots }) {
+  const effectPromises = []
+  const ctx = {
+    get(name) {
+      if (name === 'connection') return { api }
+      if (name === 'remote') {
+        return {
+          async $mount() { return () => {} },
+          get subagentCatalog() { return catalog.api },
+        }
+      }
+      return undefined
+    },
+    settingsScope: scope,
+    slots,
+    inject(_deps, callback) {
+      callback({ get: () => catalog.api })
+      return Promise.resolve({})
+    },
+    effect(fn) { effectPromises.push(Promise.resolve(fn())) },
+  }
+  return { ctx, effectPromises }
+}
+
+function presetDefinition() {
+  return {
+    id: 'preset-1',
+    presetId: 'explorer',
+    name: 'Explorer',
+    description: '只读探索',
+    systemPrompt: '你是探索专员',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    tools: ['read', 'glob', 'grep'],
+    modes: ['standard'],
+    inheritTools: false,
+    enabled: true,
+  }
+}
+
+function plainDefinition(overrides = {}) {
+  return {
+    id: 'def-1',
+    name: 'Reviewer',
+    description: '审查代码',
+    systemPrompt: '你是审查员',
+    model: { kind: 'parent' },
+    context: 'fresh',
+    tools: ['read'],
+    modes: ['standard'],
+    inheritTools: true,
+    enabled: true,
+    ...overrides,
+  }
+}
+
+function walkTree(element, visitor) {
+  if (element === null || element === undefined) return
+  if (Array.isArray(element)) {
+    for (const entry of element) walkTree(entry, visitor)
+    return
+  }
+  if (typeof element !== 'object') return
+  visitor(element)
+  const children = Array.isArray(element.args) ? element.args.slice(2) : []
+  for (const child of children) walkTree(child, visitor)
+}
+
+function findButton(tree, matcher) {
+  let found
+  walkTree(tree, (element) => {
+    if (found || element.type !== 'react-element' || element.args?.[0] !== 'button') return
+    const props = element.args[1] || {}
+    const text = element.args.slice(2).filter((child) => typeof child === 'string').join('')
+    if (matcher(props, text)) found = element
+  })
+  return found
+}
+
+function findBadge(tree, label) {
+  let found
+  walkTree(tree, (element) => {
+    if (found || element.type !== 'react-element' || element.args?.[0] !== 'span') return
+    if (element.args.slice(2).filter((child) => typeof child === 'string').includes(label)) found = element
+  })
+  return found
+}
+
+function walkFind(element, predicate) {
+  let found
+  walkTree(element, (entry) => { if (!found && predicate(entry)) found = entry })
+  return found
+}
+
+function draftOf(hooks) {
+  // SubagentsSection useState order: view(0), draft(1), errors(2), formError(3), confirmDelete(4), policyError(5).
+  return hooks.__slots()[1]
 }
 
 function applyClient(exports, ctx) {
@@ -352,4 +478,153 @@ test('Spec03-03: mount disposer is called exactly once per mount and remount doe
   assert.equal(typeof ctx.mountCleanup, 'function', 'second mount must own a fresh disposer')
   ctx.mountCleanup()
   assert.equal(disposeCalls, 2, 'second mount disposer must be released exactly once on its own unmount')
+})
+
+test('preset UI 02: a preset row hides delete, shows the 预置 badge, and keeps the enable toggle', async () => {
+  const hooks = statefulReactMock()
+  const { exports } = loadClientModule(hooks)
+  const { api } = makeApi()
+  const catalog = makeCatalogRemote([presetDefinition(), plainDefinition()])
+  const scope = makeScope([presetDefinition(), plainDefinition()])
+  const slots = makeSlots()
+  const { ctx, effectPromises } = makeMountedCtx({ api, catalog, scope, slots })
+
+  const injected = applyClient(exports, ctx)
+  await Promise.all(effectPromises)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await injected.controller.refreshCatalog()
+
+  const component = slots.registered[0].component
+  hooks.__reset()
+  const tree = component(injected)
+
+  // Of the two rows, only the plain one may offer a delete action.
+  const deleteButtons = []
+  walkTree(tree, (element) => {
+    if (element.type === 'react-element' && element.args?.[0] === 'button' && (element.args[1] || {})['aria-label'] === '删除') {
+      deleteButtons.push(element)
+    }
+  })
+  assert.equal(deleteButtons.length, 1, 'exactly one delete action: the plain definition row')
+
+  // Only the preset row carries the 预置 badge.
+  assert.ok(findBadge(tree, '预置'), 'the preset row must show the 预置 badge')
+
+  // Both rows keep their enable toggle; rows are name-sorted, Explorer first.
+  const toggles = []
+  walkTree(tree, (element) => {
+    if (element.type !== 'react-element' || element.args?.[0] !== 'label') return
+    if ((element.args[1] || {}).title === '已启用') toggles.push(element)
+  })
+  assert.equal(toggles.length, 2, 'both rows must keep their enable toggle')
+  const presetToggle = walkFind(toggles[0], (el) => el.type === 'react-element' && el.args?.[0] === 'input' && el.args[1]?.type === 'checkbox')
+  assert.ok(presetToggle, 'the preset row must render an enable checkbox')
+  await presetToggle.args[1].onChange({ target: { checked: false } })
+
+  // Toggling persists the marker: the disabled preset still carries presetId.
+  const toggled = catalog.replaceCalls[0].definitions.find((entry) => entry.id === 'preset-1')
+  assert.equal(toggled.enabled, false)
+  assert.equal(toggled.presetId, 'explorer', 'the disable toggle must not strip the preset marker')
+})
+
+test('preset UI 03: the editor footer hides delete for a preset but keeps it for ordinary definitions', async () => {
+  const driveEditor = async (definitions) => {
+    const hooks = statefulReactMock()
+    const { exports } = loadClientModule(hooks)
+    const { api } = makeApi()
+    const scope = makeScope(definitions)
+    const slots = makeSlots()
+    const ctx = {
+      get(name) { if (name === 'connection') return { api }; return undefined },
+      settingsScope: scope,
+      slots,
+      effect() {},
+    }
+    const injected = applyClient(exports, ctx)
+    const component = slots.registered[0].component
+    hooks.__reset()
+    const listTree = component(injected)
+    const edit = findButton(listTree, (props) => props.title === '编辑')
+    assert.ok(edit, 'edit action must exist')
+    edit.args[1].onClick()
+    hooks.__reset()
+    return component(injected)
+  }
+
+  // Editing the preset: no delete action in the footer.
+  const presetTree = await driveEditor([presetDefinition()])
+  assert.equal(findButton(presetTree, (_props, text) => text === '删除'), undefined, 'preset editor must not offer delete')
+
+  // Editing the ordinary definition: delete stays.
+  const plainTree = await driveEditor([plainDefinition()])
+  assert.ok(findButton(plainTree, (_props, text) => text === '删除'), 'ordinary definition editor keeps delete')
+})
+
+test('preset UI 04: duplicating a preset strips the preset marker from the copy', async () => {
+  const hooks = statefulReactMock()
+  const { exports } = loadClientModule(hooks)
+  const { api } = makeApi()
+  const catalog = makeCatalogRemote([presetDefinition()])
+  const scope = makeScope([presetDefinition()])
+  const slots = makeSlots()
+  const { ctx, effectPromises } = makeMountedCtx({ api, catalog, scope, slots })
+
+  const injected = applyClient(exports, ctx)
+  await Promise.all(effectPromises)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await injected.controller.refreshCatalog()
+
+  const component = slots.registered[0].component
+  hooks.__reset()
+  const listTree = component(injected)
+  const copy = findButton(listTree, (props) => props.title === '复制')
+  assert.ok(copy, 'copy action must exist')
+  copy.args[1].onClick()
+  assert.equal(draftOf(hooks).presetId, undefined, 'the duplicated draft must not carry the preset marker')
+
+  // Saving the copy must persist a plain definition, deletable like any other.
+  hooks.__reset()
+  const editorTree = component(injected)
+  const save = findButton(editorTree, (_props, text) => text === '保存')
+  assert.ok(save, 'save action must exist')
+  await save.args[1].onClick()
+  const payload = catalog.replaceCalls[0].definitions
+  const copyEntry = payload.find((entry) => entry.name === 'Explorer 副本')
+  assert.ok(copyEntry, 'the copy must be persisted')
+  assert.equal(copyEntry.presetId, undefined, 'the persisted copy must not carry the preset marker')
+})
+
+test('preset UI 05: saving an edited preset keeps the preset marker in the payload', async () => {
+  const hooks = statefulReactMock()
+  const { exports } = loadClientModule(hooks)
+  const { api } = makeApi()
+  const catalog = makeCatalogRemote([presetDefinition()])
+  const scope = makeScope([presetDefinition()])
+  const slots = makeSlots()
+  const { ctx, effectPromises } = makeMountedCtx({ api, catalog, scope, slots })
+
+  const injected = applyClient(exports, ctx)
+  await Promise.all(effectPromises)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await injected.controller.refreshCatalog()
+
+  const component = slots.registered[0].component
+  hooks.__reset()
+  const listTree = component(injected)
+  const edit = findButton(listTree, (props) => props.title === '编辑')
+  assert.ok(edit, 'edit action must exist')
+  edit.args[1].onClick()
+
+  // The preset keeps its marker in the draft; saving must not strip it.
+  assert.equal(draftOf(hooks).presetId, 'explorer', 'the draft keeps the preset marker')
+  hooks.__reset()
+  const editorTree = component(injected)
+  const save = findButton(editorTree, (_props, text) => text === '保存')
+  assert.ok(save, 'save action must exist')
+  await save.args[1].onClick()
+
+  const payload = catalog.replaceCalls[0].definitions
+  const saved = payload.find((entry) => entry.id === 'preset-1')
+  assert.ok(saved, 'the edited preset must be persisted')
+  assert.equal(saved.presetId, 'explorer', 'the saved candidate must keep the preset marker')
 })

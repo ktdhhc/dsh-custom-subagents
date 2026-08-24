@@ -111,6 +111,10 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
       return definition?.enabled !== false;
     }
 
+    function isPreset(definition) {
+      return definition?.presetId !== undefined;
+    }
+
     function normalizeTools(value) {
       return [...new Set(Array.isArray(value) ? value : [])].filter((id) => TOOL_IDS.includes(id));
     }
@@ -431,6 +435,9 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
                 React.createElement("div", { style: style.rowTitleLine },
                   React.createElement("p", { style: style.rowName }, definition.name),
                   React.createElement("div", { style: style.badges },
+                    isPreset(definition)
+                      ? React.createElement("span", { style: style.badge }, "预置")
+                      : null,
                     React.createElement("span", { style: style.badge }, modelBadge(definition.model)),
                     React.createElement("span", { style: style.badge }, toolsBadge(definition)),
                     React.createElement("span", { style: style.badge }, modesBadge(definition)))),
@@ -470,18 +477,24 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
                     let candidate = `${base} 副本`;
                     let n = 2;
                     while (names.has(candidate.toLocaleLowerCase())) candidate = `${base} 副本 ${n++}`;
-                    setDraft({ ...clone(definition), id: newId(), name: candidate, enabled: true });
+                    // A duplicate is a plain definition: the preset marker is
+                    // not copied, so the copy can be deleted like any other.
+                    const copy = { ...clone(definition), id: newId(), name: candidate, enabled: true };
+                    delete copy.presetId;
+                    setDraft(copy);
                     setErrors({});
                     setFormError(null);
                     setView("editor");
                   },
                 }, React.createElement(Icon, { name: "copy" }), "复制"),
-                React.createElement("button", {
-                  style: { ...style.button, ...style.iconButton, ...style.danger },
-                  "aria-label": "删除",
-                  title: "删除",
-                  onClick: () => setConfirmDelete(definition),
-                }, React.createElement(Icon, { name: "delete" }), "删除")))));
+                isPreset(definition)
+                  ? null
+                  : React.createElement("button", {
+                    style: { ...style.button, ...style.iconButton, ...style.danger },
+                    "aria-label": "删除",
+                    title: "删除",
+                    onClick: () => setConfirmDelete(definition),
+                  }, React.createElement(Icon, { name: "delete" }), "删除")))));
 
         const dialog = confirmDelete !== null
           ? React.createElement(DeleteDialog, {
@@ -519,6 +532,9 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
         }
         const candidate = {
           id: draft.id,
+          // The preset marker must survive an edit-save; it is only removed
+          // by duplication, where the copy becomes a plain definition.
+          ...(isPreset(draft) ? { presetId: draft.presetId } : {}),
           name: trimText(draft.name, 120),
           description: trimText(draft.description, 2000),
           systemPrompt: draft.systemPrompt,
@@ -639,7 +655,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
         errors.systemPrompt ? React.createElement("span", { style: style.error }, errors.systemPrompt) : null);
 
       const footer = React.createElement("div", { style: style.formFooter },
-        editingExisting
+        editingExisting && !isPreset(draft)
           ? React.createElement("button", {
             style: { ...style.button, ...style.danger },
             onClick: () => setConfirmDelete(allDefinitions.find((entry) => entry.id === draft.id)),

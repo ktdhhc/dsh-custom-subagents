@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 const definitionSchema = z.object({
   id: z.string(),
+  presetId: z.string().optional(),
   name: z.string(),
   description: z.string(),
   systemPrompt: z.string(),
