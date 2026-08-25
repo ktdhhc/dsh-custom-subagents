@@ -74,6 +74,10 @@ function installBaseServices(ctx) {
   ctx.provide('llm', {
     async resolveModelInfo() { return {} },
   })
+  ctx.provide('agents', {
+    list() { return [] },
+    roots() { return [] },
+  })
 }
 
 function makeAgentContext(rootCtx, id, depth = 0) {

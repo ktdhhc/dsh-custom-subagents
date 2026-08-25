@@ -164,19 +164,35 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
       return [...list].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     }
 
-    function createController(scope, api, resolveCatalog) {
+    function createController(scope, api, resolveCatalog, options = {}) {
       const getCatalogState = typeof resolveCatalog === "function" ? resolveCatalog : () => ({ api: resolveCatalog, status: resolveCatalog ? "ready" : "idle", error: null });
+      const pollIntervalMs = options?.pollIntervalMs ?? 3000;
       let snapshot = scope.getSnapshot();
       let models = { status: "idle", groups: [], failures: [], error: null };
-      let catalogView = { status: "loading", definitions: [], revision: undefined, recoveryNotice: null, blockNestedDelegation: false, delegateStatus: { state: "ok", detail: null }, catalogError: null };
+      let catalogView = { status: "loading", definitions: [], revision: undefined, recoveryNotice: null, blockNestedDelegation: false, delegateStatus: { state: "pending", detail: null }, catalogError: null };
       let view = { snapshot, models, catalog: catalogView };
       const listeners = new Set();
       let generation = 0;
+      let pollTimer = null;
 
       const emit = () => {
         view = { snapshot, models, catalog: catalogView };
         for (const listener of [...listeners]) {
           try { listener(); } catch {}
+        }
+      };
+
+      /**
+       * The Host activation status is only observable by polling: the watchdog
+       * flips it on the Host side without any event reaching the browser, so
+       * while the status is still transitional (pending) or degraded, keep
+       * re-fetching until it settles on ok. The poll stops as soon as the
+       * status is ok (or the catalog is unavailable).
+       */
+      const schedulePoll = (state) => {
+        clearTimeout(pollTimer);
+        if (state === "pending" || state === "degraded") {
+          pollTimer = setTimeout(() => { void refreshCatalog(); }, pollIntervalMs);
         }
       };
 
@@ -202,19 +218,25 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             catalogError: catalogState?.error || "子 Agent 目录加载失败",
           };
           emit();
+          schedulePoll("ok");
           return;
         }
         if (!catalog || snapshot.status !== "ready" || snapshot.mode !== "host") {
+          const transitional = snapshot.status === "loading" || catalogState?.status === "loading";
           catalogView = {
-            status: snapshot.status === "loading" ? "loading" : (catalogState?.status === "loading" ? "loading" : "ready"),
+            status: transitional ? "loading" : "ready",
             definitions: sortedDefinitions(snapshot.value?.definitions),
             revision: snapshot.revision,
             recoveryNotice: null,
             blockNestedDelegation: fallbackPolicy,
-            delegateStatus: { state: "ok", detail: null },
+            delegateStatus: { state: "pending", detail: null },
             catalogError: null,
           };
           emit();
+          // No catalog yet: the Host status is unobservable and the Remote
+          // readiness transition notifies this controller directly, so there
+          // is nothing to poll for.
+          schedulePoll("ok");
           return;
         }
         const current = ++generation;
@@ -234,6 +256,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             delegateStatus: { state: "ok", detail: null },
           };
           emit();
+          schedulePoll("ok");
           return;
         }
         if (generation !== current) return;
@@ -247,6 +270,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             delegateStatus: { state: "ok", detail: null },
           };
           emit();
+          schedulePoll("ok");
           return;
         }
         catalogView = {
@@ -258,6 +282,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
           delegateStatus: result.value.delegateStatus ?? { state: "ok", detail: null },
         };
         emit();
+        schedulePoll(catalogView.delegateStatus?.state ?? "ok");
       }
 
       async function loadModels() {
@@ -331,6 +356,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
         refreshCatalog,
         replaceCatalog,
         close() {
+          clearTimeout(pollTimer);
           listeners.clear();
           offScope();
         },
@@ -780,7 +806,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             React.createElement("button", { style: { ...style.button, ...style.danger }, onClick: onConfirm }, "删除"))));
     }
 
-    function apply(ctx) {
+    function apply(ctx, options = {}) {
       const scope = ctx.settingsScope.bind({
         namespace: SETTINGS_NS,
         decode(section) {
@@ -791,6 +817,10 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
       if (!connection) throw new Error("dsh-custom-subagents: client requires ctx.connection");
       const remote = ctx.get("remote");
       const catalogState = { api: null, status: "idle", error: null, dispose: undefined };
+      if (remote) catalogState.status = "loading";
+      const controller = createController(scope, connection.api, () => catalogState, {
+        pollIntervalMs: options?.pollIntervalMs,
+      });
       if (remote) {
         catalogState.status = "loading";
         // Mount first: `$mount(contribution)` installs the generated
@@ -820,10 +850,15 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
                 }),
               };
               catalogState.status = "ready";
+              // The controller may have been created while the Remote was
+              // still mounting; a stale loading/pending snapshot must be
+              // replaced with the fresh catalog now that it is available.
+              void controller.refreshCatalog();
             } catch (error) {
               catalogState.status = "failed";
               catalogState.error = error?.message || String(error);
               console.warn("dsh-custom-subagents: remote contribution unavailable", error);
+              void controller.refreshCatalog();
             }
             return () => {
               catalogState.api = null;
@@ -848,9 +883,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
           };
         }, "dsh-custom-subagents: catalog remote mount");
       }
-      const controller = createController(scope, connection.api, () => catalogState);
       ctx.effect(() => controller.close, "dsh-custom-subagents: settings controller teardown");
-
       const injected = () => ({ controller, scope, catalog: catalogState.api, catalogState, api: connection.api });
       ctx.slots.inject("settings.section", () => ctx.slots.register({
         name: "settings.section",

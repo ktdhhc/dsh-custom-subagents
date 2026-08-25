@@ -231,8 +231,8 @@ function draftOf(hooks) {
   return hooks.__slots()[1]
 }
 
-function applyClient(exports, ctx) {
-  exports.apply(ctx)
+function applyClient(exports, ctx, options) {
+  exports.apply(ctx, options)
   // The client calls slots.inject('settings.section', registerFn); invoke the
   // registered callback so the section is actually registered.
   const sectionCallback = ctx.slots.injectedCallback
@@ -627,4 +627,100 @@ test('preset UI 05: saving an edited preset keeps the preset marker in the paylo
   const saved = payload.find((entry) => entry.id === 'preset-1')
   assert.ok(saved, 'the edited preset must be persisted')
   assert.equal(saved.presetId, 'explorer', 'the saved candidate must keep the preset marker')
+})
+
+test('delegate status: a Remote that becomes ready after mount triggers an automatic catalog refresh', async () => {
+  const hooks = statefulReactMock()
+  const { exports } = loadClientModule(hooks)
+  const { api } = makeApi()
+  const scope = makeScope()
+  const slots = makeSlots()
+  let resolveMount
+  const mountGate = new Promise((resolve) => { resolveMount = resolve })
+  const service = {
+    async list() {
+      return { ok: true, value: { definitions: [], revision: 0, recoveryNotice: null, blockNestedDelegation: false, delegateStatus: { state: 'degraded', detail: '委派工具未完整激活，请重启 dsh 恢复。' } } }
+    },
+    async replace() { return { ok: true, value: { definitions: [], revision: 1 } } },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'connection') return { api }
+      if (name === 'remote') return { $mount: () => mountGate, get subagentCatalog() { return service } }
+      return undefined
+    },
+    settingsScope: scope,
+    slots,
+    inject(_deps, callback) { callback({ get: () => service }); return { then(resolve) { resolve({}); return Promise.resolve({}) } } },
+    effect(fn) { Promise.resolve(fn()) },
+  }
+  const injected = applyClient(exports, ctx, { pollIntervalMs: 30 })
+
+  // Remote still mounting: the catalog stays loading and no manual refresh
+  // has happened yet.
+  assert.equal(injected.controller.getSnapshot().catalog.status, 'loading')
+
+  // Mount completes: the inject body runs, the Remote becomes ready, and the
+  // controller must pick the new snapshot up without a user refresh.
+  resolveMount(() => {})
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(injected.catalogState.status, 'ready')
+  assert.equal(injected.controller.getSnapshot().catalog.status, 'ready', 'controller must refresh automatically after the Remote becomes ready')
+  assert.equal(injected.controller.getSnapshot().catalog.delegateStatus.state, 'degraded', 'the fresh snapshot must reach the controller')
+  injected.controller.close()
+})
+
+test('delegate status: polling picks up a degraded host and clears the warning on recovery', async () => {
+  const hooks = statefulReactMock()
+  const { exports } = loadClientModule(hooks)
+  const { api } = makeApi()
+  const scope = makeScope()
+  const slots = makeSlots()
+  let status = 'pending'
+  const service = {
+    async list() {
+      return { ok: true, value: { definitions: [], revision: 0, recoveryNotice: null, blockNestedDelegation: false, delegateStatus: { state: status, detail: status === 'degraded' ? '委派工具未完整激活，请重启 dsh 恢复。' : null } } }
+    },
+    async replace() { return { ok: true, value: { definitions: [], revision: 1 } } },
+  }
+  const ctx = {
+    get(name) {
+      if (name === 'connection') return { api }
+      if (name === 'remote') return { $mount: async () => () => {}, get subagentCatalog() { return service } }
+      return undefined
+    },
+    settingsScope: scope,
+    slots,
+    inject(_deps, callback) { callback({ get: () => service }); return { then(resolve) { resolve({}); return Promise.resolve({}) } } },
+    effect(fn) { Promise.resolve(fn()) },
+  }
+  const injected = applyClient(exports, ctx, { pollIntervalMs: 30 })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(injected.controller.getSnapshot().catalog.delegateStatus.state, 'pending')
+
+  // The Host watchdog flips the status to degraded: the poll must pick it up
+  // without any manual refresh, and the list page must render the warning.
+  status = 'degraded'
+  await new Promise((resolve) => setTimeout(resolve, 90))
+  assert.equal(injected.controller.getSnapshot().catalog.delegateStatus.state, 'degraded')
+  const component = slots.registered[0].component
+  hooks.__reset()
+  const tree = component(injected)
+  assert.ok(
+    walkFind(tree, (el) => el.type === 'react-element' && el.args?.slice(2).join('').includes('委派工具未完整激活')),
+    'the degraded state must render the yellow warning',
+  )
+
+  // Recovery: the poll clears the warning automatically.
+  status = 'ok'
+  await new Promise((resolve) => setTimeout(resolve, 90))
+  assert.equal(injected.controller.getSnapshot().catalog.delegateStatus.state, 'ok')
+  hooks.__reset()
+  const tree2 = component(injected)
+  assert.equal(
+    walkFind(tree2, (el) => el.type === 'react-element' && el.args?.slice(2).join('').includes('委派工具未完整激活')),
+    undefined,
+    'the warning must disappear after recovery',
+  )
+  injected.controller.close()
 })

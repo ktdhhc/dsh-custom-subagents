@@ -93,6 +93,10 @@ function installBaseServices(ctx) {
   ctx.provide('llm', {
     async resolveModelInfo() { return {} },
   })
+  ctx.provide('agents', {
+    list() { return [] },
+    roots() { return [] },
+  })
 }
 
 function makeAgentContext(rootCtx, id, depth = 0, visible = ['read', 'web_search']) {
@@ -389,8 +393,8 @@ test('delegate status: a fully activated Host reports ok', async () => {
   installBaseServices(ctx)
   ctx.provide('settings', makeSettings())
   await ctx.plugin(hostPlugin)
-  assert.equal(getDelegateStatus().state, 'ok')
-  assert.equal(getDelegateStatus().detail, null)
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
+  assert.equal(getDelegateStatus(ctx).detail, null)
 })
 
 test('delegate status: the catalog gateway exposes the activation status', async () => {
@@ -419,8 +423,8 @@ test('delegate status: a watchdog degrades when injection never completes, then 
   )
   assert.ok(fiber)
   await new Promise((resolve) => setTimeout(resolve, 60))
-  assert.equal(getDelegateStatus().state, 'degraded')
-  assert.equal(getDelegateStatus().detail, '委派工具未完整激活，请重启 dsh 恢复。')
+  assert.equal(getDelegateStatus(ctx).state, 'degraded')
+  assert.equal(getDelegateStatus(ctx).detail, '委派工具未完整激活，请重启 dsh 恢复。')
 
   // Provide the missing services: the pending injection resolves, activation
   // completes, and the timeout verdict is cleared.
@@ -435,7 +439,7 @@ test('delegate status: a watchdog degrades when injection never completes, then 
   })
   await fiber
   await Promise.resolve()
-  assert.equal(getDelegateStatus().state, 'ok')
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
 })
 
 test('delegate status: a tool-name conflict degrades and heals when the conflict clears', async () => {
@@ -444,19 +448,19 @@ test('delegate status: a tool-name conflict degrades and heals when the conflict
   installBaseServices(ctx)
   ctx.provide('settings', makeSettings())
   await ctx.plugin(hostPlugin)
-  assert.equal(getDelegateStatus().state, 'ok')
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
 
   // Another plugin already owns `delegate_agent` for this agent: the Delegate
   // must keep the agent without the tool and surface the degraded state.
   const { agent, registered } = makeAgentContext(ctx, 'agent-conflict', 0, ['delegate_agent'])
   ctx.emit('agent/created', { agent })
   assert.deepEqual(registered, [])
-  assert.equal(getDelegateStatus().state, 'degraded')
-  assert.match(getDelegateStatus().detail, /重启/)
+  assert.equal(getDelegateStatus(ctx).state, 'degraded')
+  assert.match(getDelegateStatus(ctx).detail, /重启/)
 
   // Agent disposed: the conflict is gone, so the status heals.
   ctx.emit('agent/disposed', { agent })
-  assert.equal(getDelegateStatus().state, 'ok')
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
 })
 
 test('delegate status: unloading the Host resets the status to pending', async () => {
@@ -467,11 +471,117 @@ test('delegate status: unloading the Host resets the status to pending', async (
 
   const hostCtx = ctx.isolate('custom-subagents-host')
   await hostCtx.plugin(hostPlugin)
-  assert.equal(getDelegateStatus().state, 'ok')
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
 
   hostCtx.registry.delete(hostPlugin)
   hostCtx.registry.delete(SubagentCatalogGateway)
   hostCtx.registry.delete({ name: delegateName, apply: applyDelegate, Config: DelegateConfig })
   await new Promise((resolve) => setTimeout(resolve, 0))
-  assert.equal(getDelegateStatus().state, 'pending')
+  assert.equal(getDelegateStatus(ctx).state, 'pending')
+})
+
+test('delegate status: parallel Hosts keep independent statuses (a healthy one cannot mask a degraded one)', async () => {
+  // Context A's Delegate never gets its DSH services: its activation watchdog
+  // must degrade it. Context B's Delegate activates normally. The two stores
+  // must not interfere.
+  const ctxA = new Context()
+  await ctxA.plugin(() => {})
+  ctxA.provide('settings', makeSettings())
+  ctxA.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(getDelegateStatus(ctxA).state, 'degraded')
+
+  const ctxB = new Context()
+  await ctxB.plugin(() => {})
+  installBaseServices(ctxB)
+  ctxB.provide('settings', makeSettings())
+  ctxB.provide('subagentDefinitions', { list: () => [], get: () => undefined, watch: () => () => {}, blockNestedDelegation: false })
+  await ctxB.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  assert.equal(getDelegateStatus(ctxB).state, 'ok')
+
+  assert.equal(getDelegateStatus(ctxA).state, 'degraded', 'healthy instance B must not mask degraded instance A')
+  assert.equal(getDelegateStatus(ctxB).state, 'ok', 'degraded instance A must not poison healthy instance B')
+})
+
+test('delegate status: a dependency removed after a successful activation restarts the epoch watchdog', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+  const catalog = {
+    list: () => [],
+    get: () => undefined,
+    watch: () => () => {},
+    blockNestedDelegation: false,
+    replace: async () => {},
+    close: () => {},
+  }
+  const offCatalog = ctx.provide('subagentDefinitions', catalog)
+  await ctx.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
+
+  // Remove the Catalog: the Delegate epoch tears down and must start a fresh
+  // watchdog for the new pending epoch.
+  offCatalog()
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(getDelegateStatus(ctx).state, 'degraded', 'a re-pending epoch must degrade on timeout')
+
+  // Re-provide the Catalog: the epoch activates and heals.
+  ctx.provide('subagentDefinitions', catalog)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
+})
+
+test('delegate status: an activation failure inside the inject body is not reported as ok', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  ctx.provide('tools', { guard() { return () => {} }, restrict() { return () => {} }, schemas() { return [] } })
+  ctx.provide('subagents', {
+    registerProvider() { throw new Error('provider contract mismatch') },
+    getProvider() {},
+  })
+  ctx.provide('llm', { async resolveModelInfo() { return {} } })
+  ctx.provide('agents', { list() { return [] }, roots() { return [] } })
+  ctx.provide('settings', makeSettings())
+  ctx.provide('subagentDefinitions', { list: () => [], get: () => undefined, watch: () => () => {}, blockNestedDelegation: false })
+
+  const fiber = ctx.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  await fiber
+  assert.notEqual(getDelegateStatus(ctx).state, 'ok', 'a failed activation must never report ok')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(getDelegateStatus(ctx).state, 'degraded', 'a failed activation must degrade on timeout')
+})
+
+test('delegate status: activation backfills agents that already exist in the registry', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  ctx.provide('tools', { guard() { return () => {} }, restrict() { return () => {} }, schemas() { return [] } })
+  ctx.provide('subagents', { registerProvider() { return () => {} }, getProvider() {} })
+  ctx.provide('llm', { async resolveModelInfo() { return {} } })
+  ctx.provide('settings', makeSettings())
+  ctx.provide('subagentDefinitions', { list: () => [], get: () => undefined, watch: () => () => {}, blockNestedDelegation: false })
+
+  // The root agent is published BEFORE the Delegate activates: it must still
+  // receive exactly one delegate_agent through the activation backfill.
+  const { agent, registered } = makeAgentContext(ctx, 'agent-early')
+  ctx.provide('agents', { list: () => [agent], roots: () => [agent] })
+  await ctx.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  await Promise.resolve()
+  assert.deepEqual(registered, ['delegate_agent'])
+  assert.equal(getDelegateStatus(ctx).state, 'ok')
 })

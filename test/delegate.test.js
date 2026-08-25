@@ -122,12 +122,19 @@ function makeCtx(options = {}) {
     },
     subagents,
     llm,
+    agents: options.agents ?? { list() { return [] }, roots() { return [] } },
     get(name) {
       if (name === 'subagentDefinitions') return catalog
       if (name === 'tools') return ctx.tools
       if (name === 'subagents') return subagents
       if (name === 'llm') return llm
+      if (name === 'agents') return ctx.agents
+      if (name === 'subagentDelegateStatus') return ctx.providedStatus
       return undefined
+    },
+    provide(name, value) {
+      if (name === 'subagentDelegateStatus') ctx.providedStatus = value
+      return () => { if (ctx.providedStatus === value) ctx.providedStatus = undefined }
     },
     root: null,
     logger: options.logger ?? { warn() {} },
@@ -523,8 +530,9 @@ test('04-03: the guard denial is monotonic across real dsh-tools guard compositi
   // so the permissive guard cannot re-allow what ours denies.
   runtime.guard(() => undefined)
   const iso = ctx.isolate('delegate-host')
+  ctx.provide('agents', { list() { return [] }, roots() { return [] } })
   const fiber = iso.plugin({
-    inject: ['tools', 'subagents', 'llm', 'subagentDefinitions'],
+    inject: ['tools', 'subagents', 'llm', 'subagentDefinitions', 'agents'],
     apply(injected) {
       // applyDelegate returns an inject disposer; a plugin body must not ALSO
       // return it as an effect, so call it for the guard registration only.
