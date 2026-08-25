@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import { apply as applyHost, Config as HostConfig, name as hostName } from '../lib/index.js'
-import { apply as applyDelegate, Config as DelegateConfig, name as delegateName } from '../lib/delegate.js'
+import { apply as applyDelegate, Config as DelegateConfig, name as delegateName, getDelegateStatus } from '../lib/delegate.js'
 import SubagentCatalogGateway from '../lib/catalog-gateway.js'
 
 /**
@@ -82,7 +82,7 @@ function installBaseServices(ctx) {
   ctx.provide('tools', {
     guard() { return () => {} },
     restrict() { return () => {} },
-    schemas() { return [] },
+    schemas(agent) { return (agent?.ctx?.visible ?? []).map((name) => ({ name, description: name, parameters: {} })) },
   })
   ctx.provide('subagents', {
     registerProvider() { return () => {} },
@@ -95,10 +95,10 @@ function installBaseServices(ctx) {
   })
 }
 
-function makeAgentContext(rootCtx, id, depth = 0) {
+function makeAgentContext(rootCtx, id, depth = 0, visible = ['read', 'web_search']) {
   const registered = []
   const agentCtx = rootCtx.isolate('tools')
-  agentCtx.visible = ['read', 'web_search']
+  agentCtx.visible = visible
   agentCtx.provide('tools', {
     register(def) {
       registered.push(def.name)
@@ -381,4 +381,97 @@ test('preset 04: user edits and a disabled state on a preset survive a restart u
   assert.equal(definitions[0].systemPrompt, '用户改过的系统提示')
   assert.deepEqual(definitions[0].tools, ['read'])
   assert.equal(definitions[0].enabled, false, 'seeding must not re-enable a disabled preset')
+})
+
+test('delegate status: a fully activated Host reports ok', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+  await ctx.plugin(hostPlugin)
+  assert.equal(getDelegateStatus().state, 'ok')
+  assert.equal(getDelegateStatus().detail, null)
+})
+
+test('delegate status: the catalog gateway exposes the activation status', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+  await ctx.plugin(hostPlugin)
+  const gateway = ctx.get('subagentCatalog')
+  const result = gateway.list()
+  assert.equal(result.delegateStatus.state, 'ok')
+  assert.equal(result.delegateStatus.detail, null)
+})
+
+test('delegate status: a watchdog degrades when injection never completes, then heals on activation', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  ctx.provide('settings', makeSettings())
+
+  // Mount the Delegate directly without tools/subagents/llm/catalog: the
+  // injection pends forever. A short activation timeout must flip the status
+  // to degraded so the settings page can surface the restart hint.
+  const fiber = ctx.plugin(
+    { name: delegateName, apply: applyDelegate, Config: DelegateConfig },
+    { activationTimeoutMs: 25 },
+  )
+  assert.ok(fiber)
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.equal(getDelegateStatus().state, 'degraded')
+  assert.equal(getDelegateStatus().detail, '委派工具未完整激活，请重启 dsh 恢复。')
+
+  // Provide the missing services: the pending injection resolves, activation
+  // completes, and the timeout verdict is cleared.
+  installBaseServices(ctx)
+  ctx.provide('subagentDefinitions', {
+    list: () => [],
+    get: () => undefined,
+    watch: () => () => {},
+    blockNestedDelegation: false,
+    replace: async () => {},
+    close: () => {},
+  })
+  await fiber
+  await Promise.resolve()
+  assert.equal(getDelegateStatus().state, 'ok')
+})
+
+test('delegate status: a tool-name conflict degrades and heals when the conflict clears', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+  await ctx.plugin(hostPlugin)
+  assert.equal(getDelegateStatus().state, 'ok')
+
+  // Another plugin already owns `delegate_agent` for this agent: the Delegate
+  // must keep the agent without the tool and surface the degraded state.
+  const { agent, registered } = makeAgentContext(ctx, 'agent-conflict', 0, ['delegate_agent'])
+  ctx.emit('agent/created', { agent })
+  assert.deepEqual(registered, [])
+  assert.equal(getDelegateStatus().state, 'degraded')
+  assert.match(getDelegateStatus().detail, /重启/)
+
+  // Agent disposed: the conflict is gone, so the status heals.
+  ctx.emit('agent/disposed', { agent })
+  assert.equal(getDelegateStatus().state, 'ok')
+})
+
+test('delegate status: unloading the Host resets the status to pending', async () => {
+  const ctx = new Context()
+  await ctx.plugin(() => {})
+  installBaseServices(ctx)
+  ctx.provide('settings', makeSettings())
+
+  const hostCtx = ctx.isolate('custom-subagents-host')
+  await hostCtx.plugin(hostPlugin)
+  assert.equal(getDelegateStatus().state, 'ok')
+
+  hostCtx.registry.delete(hostPlugin)
+  hostCtx.registry.delete(SubagentCatalogGateway)
+  hostCtx.registry.delete({ name: delegateName, apply: applyDelegate, Config: DelegateConfig })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(getDelegateStatus().state, 'pending')
 })

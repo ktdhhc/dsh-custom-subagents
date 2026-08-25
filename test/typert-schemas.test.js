@@ -53,3 +53,22 @@ test('wire schemas still accept definitions without a preset marker', () => {
   })
   assert.equal(listed.definitions[0].presetId, undefined)
 })
+
+test('wire schema carries the delegate activation status and stays optional', () => {
+  const base = {
+    definitions: [presetDefinition()],
+    revision: 0,
+    recoveryNotice: null,
+    blockNestedDelegation: false,
+  }
+  // A newer Host sends the field; the client must accept it.
+  const listed = subagentCatalogListResultSchema.parse({
+    ...base,
+    delegateStatus: { state: 'degraded', detail: '委派工具未完整激活，请重启 dsh 恢复。' },
+  })
+  assert.equal(listed.delegateStatus.state, 'degraded')
+
+  // An older Host omits it; the parse must not require it.
+  const legacy = subagentCatalogListResultSchema.parse(base)
+  assert.equal(legacy.delegateStatus, undefined)
+})

@@ -22,6 +22,12 @@ export const subagentCatalogListResultSchema = z.object({
   revision: z.number().int().nonnegative(),
   recoveryNotice: z.string().nullable().readonly(),
   blockNestedDelegation: z.boolean().readonly(),
+  // Optional: older Hosts (or an older client talking to a newer Host) do not
+  // send this field, so the wire contract stays backward compatible.
+  delegateStatus: z.object({
+    state: z.enum(['ok', 'degraded', 'pending']),
+    detail: z.string().nullable(),
+  }).readonly().optional(),
 }).readonly()
 
 export const subagentCatalogReplaceRequestSchema = z.object({

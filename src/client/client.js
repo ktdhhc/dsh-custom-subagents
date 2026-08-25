@@ -168,7 +168,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
       const getCatalogState = typeof resolveCatalog === "function" ? resolveCatalog : () => ({ api: resolveCatalog, status: resolveCatalog ? "ready" : "idle", error: null });
       let snapshot = scope.getSnapshot();
       let models = { status: "idle", groups: [], failures: [], error: null };
-      let catalogView = { status: "loading", definitions: [], revision: undefined, recoveryNotice: null, blockNestedDelegation: false, catalogError: null };
+      let catalogView = { status: "loading", definitions: [], revision: undefined, recoveryNotice: null, blockNestedDelegation: false, delegateStatus: { state: "ok", detail: null }, catalogError: null };
       let view = { snapshot, models, catalog: catalogView };
       const listeners = new Set();
       let generation = 0;
@@ -198,6 +198,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             revision: snapshot.revision,
             recoveryNotice: null,
             blockNestedDelegation: fallbackPolicy,
+            delegateStatus: { state: "ok", detail: null },
             catalogError: catalogState?.error || "子 Agent 目录加载失败",
           };
           emit();
@@ -210,6 +211,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             revision: snapshot.revision,
             recoveryNotice: null,
             blockNestedDelegation: fallbackPolicy,
+            delegateStatus: { state: "ok", detail: null },
             catalogError: null,
           };
           emit();
@@ -229,6 +231,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             revision: snapshot.revision,
             recoveryNotice: null,
             blockNestedDelegation: fallbackPolicy,
+            delegateStatus: { state: "ok", detail: null },
           };
           emit();
           return;
@@ -241,6 +244,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
             revision: snapshot.revision,
             recoveryNotice: null,
             blockNestedDelegation: fallbackPolicy,
+            delegateStatus: { state: "ok", detail: null },
           };
           emit();
           return;
@@ -251,6 +255,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
           revision: result.value.revision,
           recoveryNotice: result.value.recoveryNotice ?? null,
           blockNestedDelegation: result.value.blockNestedDelegation === true,
+          delegateStatus: result.value.delegateStatus ?? { state: "ok", detail: null },
         };
         emit();
       }
@@ -406,6 +411,12 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
               setView("editor");
             } }, "新建")));
 
+        const delegateWarning = catalogView.delegateStatus?.state === "degraded"
+          ? React.createElement("div", { style: { ...style.notice, background: "var(--dsw-alias-state-warning-bg, #fffaeb)", border: "1px solid var(--dsw-alias-state-warning-border, #fec84b)", color: "var(--dsw-alias-state-warning-fg, #b54708)" } },
+            React.createElement("p", { style: { margin: 0, fontSize: "13px", lineHeight: "20px" } },
+              catalogView.delegateStatus?.detail || "委派工具未完整激活，请重启 dsh 恢复。"))
+          : null;
+
         const policy = React.createElement("div", { style: style.policyBox },
           React.createElement("label", { style: style.check },
             React.createElement("input", {
@@ -509,7 +520,7 @@ export const inject = ["slots", "settingsScope", "connection", "remote"]
           })
           : null;
 
-        return React.createElement("div", { style: style.page }, header, policy, notice, list, dialog);
+        return React.createElement("div", { style: style.page }, header, delegateWarning, policy, notice, list, dialog);
       }
 
       const allDefinitions = definitions;
