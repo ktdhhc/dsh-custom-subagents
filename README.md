@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/dsh-custom-subagents?color=4a6cf7)](https://www.npmjs.com/package/dsh-custom-subagents)
 [![GitHub stars](https://img.shields.io/github/stars/ktdhhc/dsh-custom-subagents?color=4a6cf7)](https://github.com/ktdhhc/dsh-custom-subagents)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 > 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)(dsh) 提供可复用的专业子 Agent:把「代码审查员」「文档撰写」「网络调研」这类常用角色保存成一份定义,主 Agent 用一个 `delegate_agent` 工具随时把它们叫出来干活。
 

@@ -82,7 +82,7 @@ test('package manifest declares a bundle patch pointing at an existing root patc
   assert.ok(pkg.dsh?.bundle?.patch, 'dsh.bundle.patch must be declared')
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
   assert.ok(existsSync(join(ROOT, 'cordis.patch.yml')), 'root patch must exist')
-  assert.equal(pkg.license, 'MIT')
+  assert.equal(pkg.license, 'SEE LICENSE IN LICENSE')
   assert.ok(existsSync(join(ROOT, 'LICENSE')), 'LICENSE file must exist')
 })
 
